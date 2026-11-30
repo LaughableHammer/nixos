@@ -21,11 +21,11 @@ Personal NixOS flake configuration for host `hammernix`, user `laughablehammer`.
 
 ## Pinned inputs
 
-Some inputs are pinned to specific revisions in `flake.nix`. Do not blindly `nix flake update` them:
-
-- `nixpkgs` → `7fd4004d0511991fff3a0524856a9be09e28c5f0`. This is the revision Hyprland `8010b4e` was built against, so Hyprland stays prebuilt and mesa stays in lockstep. Bumping it out of step with the Hyprland input rebuilds mesa/libdrm against a different toolchain than the cached Hyprland, which makes aquamarine fail with `gbm failed to create a device` and Hyprland crash back to the login screen. Update `nixpkgs` and the Hyprland input together.
-- `hyprland` → `8010b4e5c66f97aa82cd5b3332b4ec613779b9a7`, `noctalia` → `e37d7145b95a51b801db9bb20d1c600f35111e0b`. Pinned so `nix flake update` cannot move them unexpectedly; `hyprland` follows the pinned `nixpkgs`.
-- `home-manager` and `nix-gaming` follow `nixpkgs` (`inputs.nixpkgs.follows = "nixpkgs"`), so they track the pinned `nixpkgs` automatically.
+- `nixpkgs` tracks `nixos-unstable`; nothing else is pinned to a nixpkgs revision.
+- `hyprland` tracks `github:hyprwm/Hyprland` and **must** keep `inputs.nixpkgs.follows = "nixpkgs"`. That `follows` is what stops Hyprland's graphics stack (aquamarine/libgbm/mesa) from desyncing from the system Mesa driver — the old failure was aquamarine hitting `gbm failed to create a device` and Hyprland dropping back to the login screen. Because it follows, a `nixpkgs` bump rebuilds Hyprland + aquamarine from source locally (cache miss), which costs build time but cannot reintroduce the mismatch.
+- `noctalia` is pinned to a **release tag** (`v5.6.0`), not a rev or branch. `nix flake update` will not move it; bump the tag by hand when a release is wanted, and re-check `noctalia-base.toml`/`noctalia-gui-overrides.toml` against the changelog — settings keys get renamed between minors (e.g. 5.5.0's `surface_variant` → `surface_container`). The HM module runs `noctalia config validate` at build time (`programs.noctalia.checkConfig`, default on), so a bad key fails the build rather than the session. Noctalia rewrites the GUI-owned `noctalia-gui-overrides.toml` (symlinked into `~/.local/state/noctalia/settings.toml`) on first start after an upgrade — that diff is expected and belongs in the commit.
+- `home-manager` and `nix-gaming` follow `nixpkgs` (`inputs.nixpkgs.follows = "nixpkgs"`), so they track `nixpkgs` automatically.
+- Upgrading Hyprland across minors: `hyprland/*.lua` is the surface that drifts (the `hl.*` Lua API), not the inputs. Rebuild with `nixos-rebuild build`, then `nixos-rebuild test` so a broken session still leaves the previous generation as the boot default.
 - The Pi sandbox Alpine base image is pinned by digest and hash in `modules/home/ai/pi/sandbox/default.nix`; update it with `nix-prefetch-docker` (see the comment there and `sandbox/README.md`).
 
 ## Pi sandbox

@@ -7,9 +7,11 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Pinned so `nix flake update` cannot move it unexpectedly.
+    # Stable release tag, not a rev: reproducible, matches the release the cache
+    # holds, and `nix flake update` cannot jump onto the rolling main branch.
+    # Bump the tag by hand when a new release is wanted.
     noctalia = {
-      url = "github:noctalia-dev/noctalia/e37d7145b95a51b801db9bb20d1c600f35111e0b";
+      url = "github:noctalia-dev/noctalia/v5.6.0";
     };
     # Must follow the root nixpkgs: that is what keeps Hyprland's graphics stack
     # (aquamarine/libgbm/mesa) on the same revision as the system's Mesa driver,
