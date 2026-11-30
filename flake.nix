@@ -2,19 +2,21 @@
 
 
   inputs = {
-    # Pinned to the revision Hyprland 8010b4e was built against, so Hyprland
-    # stays prebuilt and mesa stays in lockstep (see hyprland input below).
-    nixpkgs.url = "github:nixos/nixpkgs/7fd4004d0511991fff3a0524856a9be09e28c5f0";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Pinned so `nix flake update` cannot move them unexpectedly.
+    # Pinned so `nix flake update` cannot move it unexpectedly.
     noctalia = {
       url = "github:noctalia-dev/noctalia/e37d7145b95a51b801db9bb20d1c600f35111e0b";
     };
+    # Must follow the root nixpkgs: that is what keeps Hyprland's graphics stack
+    # (aquamarine/libgbm/mesa) on the same revision as the system's Mesa driver,
+    # so aquamarine cannot fail to create a gbm device. The price is a local
+    # Hyprland + aquamarine build on every nixpkgs bump.
     hyprland = {
-      url = "github:hyprwm/Hyprland/8010b4e5c66f97aa82cd5b3332b4ec613779b9a7";
+      url = "github:hyprwm/Hyprland";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix-gaming = {
