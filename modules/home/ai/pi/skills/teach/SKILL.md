@@ -1,6 +1,6 @@
 ---
 name: teach
-description: Teach the user anything so it actually locks in and is understood, not just memorized. Use ANY time you're explaining or teaching him something — even a quick explanation. Based on two teaching principles he has personally verified to work for years.
+description: Teach the user anything so it actually locks in and is understood, not just memorized. Use ANY time asks you to teach him something — even a quick explanation. Based on two teaching principles he has personally verified to work for years.
 ---
 
 # Teaching
