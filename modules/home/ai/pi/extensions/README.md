@@ -73,6 +73,17 @@ tools stay blocked while planning.
 
 Use `/plan settings` to choose the tool allowlist and other options.
 
+## OpenAI subscription usage
+
+[`pi-openai-usage`](https://pi.dev/packages/pi-openai-usage) is pinned in
+`packages` in `../default.nix`. It publishes the active OpenAI subscription's
+5-hour and 7-day limits through `ctx.ui.setStatus()`, preserving Pi's default
+footer. The status appears only for OAuth-backed `openai` and `openai-codex`
+models unless its display mode is explicitly changed to `Always`.
+
+Run `/openai-usage-settings` to configure its bars, reset countdowns, colors and
+refresh interval.
+
 ## OpenRouter routing
 
 `openrouter/` is a multi-file extension (`index.ts` entry point plus
