@@ -23,46 +23,6 @@ let
   };
 
   models = {
-    # OpenRouter serves the 1017 snapshot, but neither pi's built-in catalog
-    # nor the pi.dev remote overlay lists it, so it is declared here to be
-    # selectable and usable as the default model.
-    providers.openrouter.models = [
-      {
-        id = "deepseek/deepseek-v4.1-flash-1017";
-        name = "DeepSeek: DeepSeek V4.1 Flash 1017";
-        api = "openai-completions";
-        reasoning = true;
-        thinkingLevelMap = {
-          off = "none";
-          minimal = null;
-          low = "low";
-          medium = null;
-          high = "high";
-          xhigh = null;
-          max = "max";
-        };
-        input = [
-          "text"
-          "image"
-        ];
-        cost = {
-          input = 0.15;
-          output = 0.6;
-          cacheRead = 0.003;
-          cacheWrite = 0;
-        };
-        contextWindow = 1048576;
-        maxTokens = 393216;
-        compat = {
-          supportsDeveloperRole = false;
-          thinkingFormat = "openrouter";
-          supportsStrictMode = true;
-          sendSessionAffinityHeaders = true;
-          requiresReasoningContentOnAssistantMessages = true;
-        };
-      }
-    ];
-
     providers."llama.cpp".modelOverrides = {
       "Qwen4-35B-A3B-Q4_K_M" = qwen4Thinking;
       "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" = qwen4Thinking;
