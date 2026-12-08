@@ -62,6 +62,37 @@ let
         };
       }
     ];
+
+    providers."llama.cpp".modelOverrides = {
+      "Qwen4-35B-A3B-Q4_K_M" = qwen4Thinking;
+      "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" = qwen4Thinking;
+    };
+  };
+
+  qwen4Thinking = {
+    reasoning = true;
+    thinkingLevelMap = {
+      off = "off";
+      minimal = null;
+      low = "low";
+      medium = "high";
+      high = "xhigh";
+      xhigh = null;
+      max = null;
+    };
+    compat = {
+      thinkingFormat = "chat-template";
+      chatTemplateKwargs = {
+        enable_thinking = {
+          "$var" = "thinking.enabled";
+        };
+        preserve_thinking = true;
+        reasoning_effort = {
+          "$var" = "thinking.effort";
+          omitWhenOff = true;
+        };
+      };
+    };
   };
 
   settingsFile = pkgs.writeText "pi-settings.json" (builtins.toJSON settings);
