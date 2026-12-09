@@ -1,5 +1,6 @@
 // https://github.com/stacksparrow4/nix/blob/main/modules/pkgs/pi/extensions/openrouter.ts
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerLiveModels } from "./discover";
 import {
   buildRows,
   formatCost,
@@ -101,6 +102,16 @@ async function offerSwitch(ctx: ExtensionContext, modelId: string): Promise<void
 // --- Extension ------------------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
+  // Re-registers the whole `openrouter` provider with live model discovery; see
+  // ./discover.ts. Must run before startup model selection, so keep it here.
+  // Failing to register it must not take endpoint pinning down with it.
+  try {
+    registerLiveModels(pi);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error(`openrouter: live model discovery unavailable: ${reason}`);
+  }
+
   pi.on("session_start", (_event, ctx) => {
     checkedThisSession = false;
     reloadPins();

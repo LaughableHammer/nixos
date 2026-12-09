@@ -136,6 +136,41 @@ and lets Pi retry.
 
 `PI_OR_SUGGEST=0 pi` disables the whole check.
 
+### Live model discovery
+
+`openrouter/discover.ts` makes models that OpenRouter has just published
+selectable without a `models.json` entry. Pi's OpenRouter catalogue is a
+snapshot bundled with `pi-ai` plus the pi.dev overlay that
+`pi update --models` refreshes, and Pi's own `GET /models/user` call only
+filters and re-prices models already in that catalogue — it never adds ids. A
+model released between snapshots (for example `meta/muse-ember-1.1:free`) is
+therefore absent from `/model` until models.dev/pi.dev publish it.
+
+The extension registers the `openrouter` provider itself (Pi composes extension
+providers over the built-in one, so it rebuilds the whole provider from
+`@earendil-works/pi-ai/providers/all`) with a `fetchModels` overlay that merges:
+
+- the bundled catalogue, as the static baseline (also the offline fallback),
+- the pi.dev catalogue, so curated metadata stays as fresh as Pi's own,
+- every chat model `https://openrouter.ai/api/v1/models` lists that neither
+  catalogue knows, keeping only entries that support tools, emit text and are
+  not expired.
+
+Discovered models get their price, context window and output limit from
+OpenRouter (prices converted from per-token to Pi's per-million), `reasoning`
+from `supported_parameters`, and the OpenRouter compatibility flags
+(`thinkingFormat: "openrouter"`, strict tool schemas, session affinity) from the
+generated catalogue's entries. They use the `openai-completions` transport, so
+`/or-model` pinning applies to them like any other routed model.
+
+Chat models the active key may not use are hidden with `filterModels`, built
+from the same `GET /models/user` call Pi's built-in personalisation uses; a key
+that endpoint rejects (401/403/404, e.g. a proxy) leaves the catalogue
+unfiltered. `models-store.json` caches the merged list, so an offline start and
+`pi -p` still see it. Imports are limited to the subpaths Pi exposes to
+extensions (`providers/all`, `pi-ai`), which is why the provider is rebuilt from
+`builtinProviders()` rather than pi-ai's own provider factories.
+
 ## OpenRouter balance
 
 `openrouter-balance.ts` adds an `or: $X.XX` item to the footer while an
