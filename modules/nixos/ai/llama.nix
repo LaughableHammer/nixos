@@ -12,6 +12,7 @@
       models-max = 1;
     };
 
+    settings.models-preset = (pkgs.formats.ini { }).generate "models-preset.ini" {
       "Qwen4-35B-A3B-Q4_K_M" = {
         hf-repo = "ggml-org/Qwen4-35B-A3B-GGUF";
 
