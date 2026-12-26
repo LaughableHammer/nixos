@@ -6,7 +6,10 @@
     spotify
     xfconf
     swayimg
-    proton-vpn
+    # Workaround for nixpkgs#607228: 4.22.0's dist-info name doesn't match the
+    # derivation pname, failing pythonMetadataCheckPhase. Remove once the fix
+    # (nixpkgs#607213) lands and `nix flake update` pulls it in.
+    (proton-vpn.overrideAttrs (_: { dontCheckPythonMetadata = true; }))
     satty
     libreoffice
     nomacs

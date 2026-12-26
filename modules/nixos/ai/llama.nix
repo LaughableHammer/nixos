@@ -3,23 +3,23 @@
 {
   services.llama-cpp = {
     enable = true;
-    # package = pkgs.llama-cpp-rocm;
-    package = pkgs.llama-cpp-rocm.overrideAttrs (old: {
-      version = "1.1.1";
+    package = pkgs.llama-cpp-rocm;
+    # package = pkgs.llama-cpp-rocm.overrideAttrs (old: {
+    #   version = "1.1.1";
 
-      disabledTests = (old.disabledTests or []) ++ [
-        "test-log"
-      ];
+    #   disabledTests = (old.disabledTests or []) ++ [
+    #     "test-log"
+    #   ];
 
-      src = pkgs.fetchFromGitHub {
-        owner = "ggml-org";
-        repo = "llama.cpp";
-        rev = "v1.1.1";
-        hash = "sha256-TbaztJwADE4M3BsdAQ/tz44UuzHWDRU6uWZWInzjgLw=";
-      };
+    #   src = pkgs.fetchFromGitHub {
+    #     owner = "ggml-org";
+    #     repo = "llama.cpp";
+    #     rev = "v1.1.1";
+    #     hash = "sha256-TbaztJwADE4M3BsdAQ/tz44UuzHWDRU6uWZWInzjgLw=";
+    #   };
 
-      npmDepsHash = "sha256-QtlMC9hCg/FG6oy5r5vwZKudJuLi1VoBuWnwHT86uEI=";
-    });
+    #   npmDepsHash = "sha256-ogXf1Ay3TnCLbkMcXVHdZhxL3PzJdlMT+RyXpcy/Qrw=";
+    # });
     settings = {
       host = "127.0.0.1";
       port = 8080;
