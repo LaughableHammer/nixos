@@ -73,6 +73,31 @@ tools stay blocked while planning.
 
 Use `/plan settings` to choose the tool allowlist and other options.
 
+## Compact tool and thinking display
+
+The [eliaskg fork of pi-compact-tools](https://github.com/eliaskg/pi-compact-tools)
+is pinned by Git commit in `packages` in `../default.nix` (version
+`0.16.2-fork.3`). This fork preserves Pi's own working animation and folds
+finished thinking into a clickable summary. It is not published to npm.
+Pi installs the package on startup after rebuilding; restart Pi to load it.
+
+Global settings in `~/.pi/agent/compact-tools.json` are Nix-managed: Compact
+style with normal (non-silent) display. Change global preferences in
+`../default.nix`, not through commands that save to the read-only global file.
+Trusted project-level settings can override these defaults.
+
+- `/compact-tools` opens the style selector; use project scope to save overrides.
+- Click a row or press `Ctrl+O` to expand/collapse tool output.
+- Click a finished thinking summary to expand it; `Ctrl+T` hides/shows thinking.
+- `/silent on` hides tool rows, thinking, intermediate assistant turns, and
+  error/status notices; `/silent off` restores them.
+- `/compact-tools off` restores native rendering and reloads Pi.
+
+This is display-only: sandbox tool execution and policy remain unchanged.
+Custom-tool rendering is enabled by default, including the sandbox tools and
+`web_search`; verify their display after restarting. The existing Catppuccin
+theme remains selected; the package's bundled theme is optional.
+
 ## OpenAI subscription usage
 
 [`pi-openai-usage`](https://pi.dev/packages/pi-openai-usage) is pinned in

@@ -12,6 +12,7 @@ let
       "npm:pi-usage-cli@1.1.3"
       "npm:pi-openai-usage@0.1.4"
       "npm:pi-token-speed@0.10.2"
+      "git:https://github.com/eliaskg/pi-compact-tools@6bfeb029338b550668e0dc792b33a0b09e6f16b5"
       "npm:@narumitw/pi-plan-mode@0.59.4"
       "git:https://github.com/hasit/pi-community-themes@v0.5.0"
     ];
@@ -90,6 +91,10 @@ in
   ];
 
   home.file.".pi/agent/settings.json".source = settingsFile;
+  home.file.".pi/agent/compact-tools.json".text = builtins.toJSON {
+    style = "compact";
+    mode = "normal";
+  };
   home.file.".pi/agent/models.json".source = modelsFile;
 
   # Keep Pi customisations in this repository while exposing them in Pi's
