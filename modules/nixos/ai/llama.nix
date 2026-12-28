@@ -21,9 +21,9 @@
         # Display name on llama UI
         #alias = "qwen/Qwen4-35B-A3B-Q4_K_M";
 
-        ctx-size = "65536";
+        ctx-size = "131072";
         n-gpu-layers = "99";
-        n-cpu-moe = "28"; # offload 28/40 MoE to ram
+        n-cpu-moe = "34"; # offload 34/40 MoE to ram
         moe-cache-mib = "4096"; # 4gb of vram cache to hold freq used experts
         cache-type-k = "q8_0"; # key precision
         cache-type-v = "q8_0"; # value precision
@@ -31,7 +31,7 @@
         parallel = "1";
 
         spec-type = "draft-mtp";
-        spec-draft-n-max = "2"; # updated head tolerates 3 (acc 0.85/0.68/0.54), measure
+        spec-draft-n-max = "3"; # updated head tolerates 3 (acc 0.85/0.68/0.54), measure
         # Draft is a 256-expert MoE; it belongs on the GPU, not shared with system RAM.
         spec-draft-ngl = "99";
 
