@@ -19,7 +19,6 @@ hl.window_rule({
   match = { class = "com.gabm.satty" },
   float = true,
   center = true,
-  pin = true,
 })
 
 -- kitty restores its previous window state from its own cache. Hyprland reports
