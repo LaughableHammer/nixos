@@ -5,7 +5,7 @@ let
     theme = "catppuccin-mocha";
 
     defaultProvider = "openrouter";
-    defaultModel = "deepseek/deepseek-v4.1-flash-1017";
+    defaultModel = "deepseek/deepseek-v4.1-flash-1214";
     defaultThinkingLevel = "low";
 
     packages = [
@@ -71,7 +71,7 @@ let
   '';
 in
 {
-  imports = [ ./sandbox ];
+  imports = [ ./sandbox ./browser ];
 
   systemd.user.slices.${lib.removeSuffix ".slice" agentSlice.name} = {
     Unit.Description = "Pi agent (low resource priority)";

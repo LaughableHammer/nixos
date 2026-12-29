@@ -246,6 +246,44 @@ network policy does not apply to it. Two things disable it instead:
 `PI_WEB=0 pi` disables it independently of the sandbox, including under
 `-insecure`.
 
+## Sandboxed browser
+
+`browser/index.ts` wraps the pinned upstream
+[pi-browser](https://github.com/larsderidder/pi-browser) implementation
+(fetched in `../browser/default.nix`). The
+model gets that extension's interaction tools (`browser_navigate`,
+`browser_snapshot`, `browser_click`, `browser_type`, `browser_fill_form`,
+`browser_tabs`, screenshots, console, dialogs, mouse, waits and so on) instead
+of the previous single `browser` tool. `browser/specs.ts` owns the registered
+schemas; `../browser/browserd.mjs` owns the implementations inside the
+rootless-Docker browser from [`../browser`](../browser/README.md). Evaluation,
+cookie/storage and network-mocking tools are not exposed.
+
+Every top-level navigation to a new origin is held at Playwright's route layer
+and surfaced as a confirm dialog; approval lasts for the browser session. The
+request is continued rather than replayed, so POST bodies and credentials are
+not lost, and nothing is retried after a decline. Origin policy lives in the
+container, not in this file.
+
+Esc (which aborts Pi's run) aborts the in-flight tool call and therefore stops
+browser control: the wrapper revokes the generation, pauses the container gate
+and blocks further tools until `/browser resume` or `/browser close`. Tabs and
+logins survive Stop for manual use; Close destroys the profile.
+
+Only the viewer opens on demand. The persistent `◉ browser` status lists
+**Ctrl+Alt+B** (open viewer) and **Ctrl+Alt+S** (stop control).
+`/browser` commands provide start/open/stop/resume/allow/close; there is no
+separate desktop control window. `browser/controls.ts` adds native
+**Open / STOP / Resume** buttons above the prompt; STOP triggers on mouse-down.
+The viewer shows a cyan page pointer and orange ripples on real pointer presses;
+the overlay is injected inside the container and exposes no model tool.
+
+`-local`/`PI_WEB=0` and strict-tools mode disable automation. `-insecure` keeps
+the same browser features, but its unrestricted host shell is intentionally
+outside the cookie-isolation guarantee. Closing the viewer is not a stop action.
+See the browser README for the security boundary, limitations and validation
+checklist.
+
 ## Desktop notifications
 
 `notifications.ts` raises a desktop notification through Noctalia:

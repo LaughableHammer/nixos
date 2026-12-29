@@ -9,7 +9,7 @@ Personal NixOS flake configuration for host `hammernix`, user `laughablehammer`.
 - `home.nix` — shared home-manager config.
 - `hosts/hammernix/` — host-specific config (incl. `hardware-configuration.nix`, Hyprland monitor/workspace Lua).
 - `modules/` — reusable NixOS (`modules/nixos`) and home-manager (`modules/home`) modules.
-- `modules/home/ai/pi/` — Pi coding agent: launcher, settings/models, extensions, and the Docker-backed tool sandbox in `sandbox/`.
+- `modules/home/ai/pi/` — Pi coding agent: launcher, settings/models, extensions, the Docker-backed tool sandbox in `sandbox/`, and the sandboxed browser in `browser/`.
 - `hyprland/` — Hyprland Lua config fragments, imported by `modules/home/hyprland`.
 - `noctalia-base.toml` / `noctalia-gui-overrides.toml` — Noctalia theming.
 
@@ -39,6 +39,14 @@ Personal NixOS flake configuration for host `hammernix`, user `laughablehammer`.
 - Resume: each run stores its sandbox as a `pi-sandbox.config` custom session entry. `pi -r`/`-c`/`--session`/`--fork` without explicit flags defers preparation until the extension has offered reuse/default/exit, then validates the plan with `pi-sandbox-preflight`; explicit flags and `-insecure` bypass this. `-insecure` runs are never recorded.
 - Keep policy in Nix, not in the extension: the container, not the client, decides what a path means.
 - Requires rootless Docker (`virtualisation.docker.rootless`); `pi-sandbox-doctor <none|ro|rw|copy>` verifies isolation, masks and tooling, and `pi-sandbox-preflight` verifies a flag combination without starting a container.
+
+## Pi browser
+
+- `modules/home/ai/pi/browser/` runs the browser: `browserd.mjs` (container supervisor), `policy.mjs` (origin/Stop gate), the Nix image, and the pinned [pi-browser](https://github.com/larsderidder/pi-browser) sources fetched with `pkgs.fetchFromGitHub` in `browser/default.nix` (`rev` + `hash`). Upstream `src/` stays unmodified; bump the pin and re-check the tool lists in `browserd.mjs` and `extensions/browser/specs.ts`.
+- `modules/home/ai/pi/extensions/browser/` is only a wrapper: it registers the interaction tool surface and proxies calls over Docker stdin/stdout. Playwright, Chromium, cookies and URLs stay in the container. Do not add origin policy or filesystem access on the host side.
+- Every new top-level origin needs a manual approval, held at the container's route layer and lasting only for that browser session. `/browser allow <origin>` pre-approves manual-login redirects. The browser is always headed on the container's private Xvnc display and opens a viewer on demand.
+- Esc aborts Pi's run, which aborts the tool call and stops browser control; tabs/logins survive until explicit Resume or Close. Playwright may finish an already-dispatched action, so never claim Stop undid a click.
+- Rootless Docker is required. Validate with `node --test modules/home/ai/pi/browser/test-policy.mjs modules/home/ai/pi/browser/test-pointer.mjs modules/home/ai/pi/browser/test-controls.mjs`, then `nixos-rebuild build`/`test` and the acceptance list in `browser/README.md`.
 
 ## Pi extensions
 

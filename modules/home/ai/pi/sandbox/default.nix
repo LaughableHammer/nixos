@@ -74,6 +74,7 @@ let
     ".config"
     ".local/bin"
     ".local/share/keyrings"
+    ".local/share/docker"
     ".local/share/systemd"
     ".npmrc"
     ".netrc"
@@ -120,7 +121,20 @@ let
     # would expose credentials or trivially escalate to root (nix daemon socket,
     # docker socket, /etc/shadow, other users' homes).
     pi_sandbox_check_mount_root() {
-      local root="$1"
+      local root="$1" protected
+      # Never expose browser control sockets, rootless Docker state, or its
+      # administrative socket through an explicit extra mount.
+      for protected in "$HOME/.pi" "$HOME/.local/share/docker"; do
+        protected="$(realpath -m -- "$protected")"
+        case "$root/" in
+          "$protected/"*) pi_sandbox_die "refusing private agent/browser state: $root" ;;
+        esac
+      done
+      case "$root" in
+        /run/* | /var/run/* | /proc/* | /sys/* | /dev/*)
+          pi_sandbox_die "refusing runtime/kernel paths that may expose host control interfaces: $root"
+          ;;
+      esac
       case "$root" in
         / | /home | /root | /nix | /nix/store | /nix/var | /etc | /usr | /var | /run | /tmp | /boot | /dev | /proc | /sys)
           pi_sandbox_die "refusing to mount $root; run Pi from a project directory, or use -insecure"
@@ -278,6 +292,9 @@ let
     }
 
     pi_sandbox_detect_rootless() {
+      # The per-user socket under $XDG_RUNTIME_DIR is the rootless daemon; skip
+      # an extra `docker info` round trip on the common path.
+      [ "''${PI_SANDBOX_ROOTLESS_HINT:-0}" = "1" ] && return 0
       local options
       options="$("$PI_SANDBOX_DOCKER" info --format '{{json .SecurityOptions}}' 2>/dev/null || true)"
       case "$options" in
@@ -294,13 +311,16 @@ let
       local sock="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
       if [ -z "''${DOCKER_HOST:-}" ] && [ -S "$sock" ]; then
         export DOCKER_HOST="unix://$sock"
+        export PI_SANDBOX_ROOTLESS_HINT=1
       fi
     }
 
     pi_sandbox_ensure_image() {
+      # One CLI round trip on the common path: if the image exists the daemon is
+      # obviously reachable. Only probe `docker info` when we may need to load.
+      "$PI_SANDBOX_DOCKER" image inspect "$PI_SANDBOX_IMAGE" >/dev/null 2>&1 && return 0
       "$PI_SANDBOX_DOCKER" info >/dev/null 2>&1 \
         || pi_sandbox_die "cannot reach the Docker daemon; start Docker or use -insecure"
-      "$PI_SANDBOX_DOCKER" image inspect "$PI_SANDBOX_IMAGE" >/dev/null 2>&1 && return 0
       pi_sandbox_log "loading sandbox image $PI_SANDBOX_IMAGE"
       (
         flock 9
@@ -908,7 +928,9 @@ let
     fi
 
     pi_sandbox_prepare
-    pi_sandbox_ensure_image
+    # The image is checked/loaded lazily by pi-sandbox-exec on the first tool
+    # call; doing it here added Docker round trips (and image loads) to Pi
+    # startup for sessions that may never run a tool.
     trap pi_sandbox_cleanup EXIT
 
     mount_log="mode=$PI_SANDBOX_MODE net=$PI_SANDBOX_NET"
