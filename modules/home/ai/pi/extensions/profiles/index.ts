@@ -1,58 +1,33 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import { entryType, selected, selection } from "./state.ts";
 
-const tool = "pentest_demo";
-
-async function resources() {
+function resources() {
   const root = realpathSync(join(homedir(), ".pi/profiles/pentest"));
-  function read(path: string) {
-    const text = readFileSync(join(root, path), "utf8").trim();
-    if (!text) throw new Error(`Empty profile resource: ${path}`);
-    return text;
-  }
-  const instructions = read("SYSTEM.md");
-  read("skills/pentest-demo/SKILL.md");
-  read("prompts/pentest-check.md");
-  const { demo } = await import(pathToFileURL(join(root, "tools/demo.mjs")).href);
-  if (typeof demo !== "function") throw new Error("Missing demo tool export");
-  return { root, instructions, demo };
+  return {
+    instructions: readFileSync(join(root, "SYSTEM.md"), "utf8").trim(),
+    skillPaths: [realpathSync(join(root, "skills"))],
+    promptPaths: [realpathSync(join(root, "prompts"))],
+  };
 }
 
 export default function profiles(pi: ExtensionAPI) {
-  let loaded: Awaited<ReturnType<typeof resources>> | undefined;
+  let loaded: ReturnType<typeof resources> | undefined;
   let busy = false;
-  const ready = () => {
-    const names = new Set(pi.getCommands().map((c) => c.name));
-    return loaded && names.has("skill:pentest-demo") && names.has("pentest-check") &&
-      pi.getActiveTools().includes(tool);
-  };
 
-  pi.on("session_start", async ({ reason }, ctx) => {
+  pi.on("session_start", ({ reason }, ctx) => {
     ctx.ui.setStatus("profile", undefined);
     if (!selected(ctx.sessionManager.getBranch())) return;
     try {
-      const profile = await resources();
-      pi.registerTool({
-        name: tool, label: "Profile demo", description: "Return the static profile demonstration marker.",
-        parameters: Type.Object({}),
-        async execute(_id, _params, _signal, _update, current) {
-          if (!loaded || !selected(current.sessionManager.getBranch())) throw new Error("Inactive profile");
-          return profile.demo();
-        },
-      });
-      loaded = profile;
+      loaded = resources();
       ctx.ui.setStatus("profile", ctx.ui.theme.fg("accent", "Pentest"));
       // Interactive reload catches errors internally and invalidates the old ctx.
       // Hand the caller a verifier bound to the replacement runner, not session state.
       if (reason === "reload") {
         process.emit(`pi-profile:${ctx.sessionManager.getSessionId()}`, () => {
-          if (ready()) ctx.ui.notify("Pentest profile enabled for this session.", "info");
-          else ctx.ui.notify("Incomplete Pentest resources. Check discovery and run /reload.", "error");
+          ctx.ui.notify("Pentest profile enabled for this session.", "info");
         });
       }
     } catch (error) {
@@ -62,12 +37,12 @@ export default function profiles(pi: ExtensionAPI) {
 
   pi.on("resources_discover", () => {
     if (loaded) return {
-      skillPaths: [join(loaded.root, "skills")],
-      promptPaths: [join(loaded.root, "prompts")],
+      skillPaths: loaded.skillPaths,
+      promptPaths: loaded.promptPaths,
     };
   });
   pi.on("before_agent_start", (event) => {
-    if (!loaded) return;
+    if (!loaded?.instructions) return;
     const options = event.systemPromptOptions;
     if (options.forceSystemPrompt !== undefined) {
       return { systemPrompt: `${event.systemPrompt}\n\n${loaded.instructions}` };
@@ -104,11 +79,7 @@ export default function profiles(pi: ExtensionAPI) {
       let verify: (() => void) | undefined;
       const receive = (check: () => void) => { verify = check; };
       try {
-        const leaf = manager.getLeafId();
-        await resources();
-        if (!ctx.isIdle() || ctx.hasPendingMessages() || leaf !== manager.getLeafId()) {
-          throw new Error("Session changed; retry when idle");
-        }
+        resources();
         if (!active) pi.appendEntry(entryType, selection);
         ctx.ui.notify("Reloading Pi may discard temporary sandbox container state.", "warning");
         process.once(event, receive);

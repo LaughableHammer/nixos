@@ -333,10 +333,10 @@ Pi's own per-tool timers are untouched.
 
 `/pentest` selects a one-way, branch-local profile. Only the command manager is
 always discovered. The manager reads `pi-profile.config` from `getBranch()` at
-`session_start`, registers the demo tool then, supplies paths at
+`session_start`, validates the selected resources, supplies paths at
 `resources_discover`, and appends instructions at `before_agent_start`.
 Pi 1.11.0 replaces the runtime on new/resume/fork and resets paths on reload.
 `/tree` reuses an additive loader, so crossing the activation point requires a
 fork instead. A one-shot process event passes a verification callback from the
 replacement runner to the command; it does not store the profile selection.
-See [profile resources and tests](../../pentest/README.md).
+See [profile resources](../../pentest/README.md) and the [lifecycle test](../../pentest-tests/test.mjs).
