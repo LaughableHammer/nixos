@@ -98,6 +98,30 @@ Custom-tool rendering is enabled by default, including the sandbox tools and
 `web_search`; verify their display after restarting. The existing Catppuccin
 theme remains selected; the package's bundled theme is optional.
 
+## Daybreak access program
+
+`daybreak.ts` opts `openai-codex` (ChatGPT/Codex OAuth) requests into OpenAI's
+Daybreak trusted-access tiers through Pi's `before_provider_request` hook, which
+adds `access_programs.cyber` to the Codex request body. Pi's built-in adapter
+still omits the field (earendil-works/pi#10309), so without it approved Daybreak
+Blue accounts keep standard safeguards.
+
+- `auto` (default) sends `daybreak_blue` only for the models Blue covers: GPT-6
+  Sol/Luna and GPT-5.6 Sol/Terra/Luna. The Astra and GPT-6.1/6.2/6.3 families
+  need Daybreak Red for reduced refusals, so `auto` leaves them untouched.
+- `/daybreak status` reports the current selection and effective value.
+- `/daybreak daybreak_blue` forces Blue for every `openai-codex` request;
+  `red` is not offered because individual Blue approval does not include it.
+- `/daybreak standard` explicitly requests standard safeguards; `off` leaves
+  the field absent. The choice is saved to `~/.pi/agent/daybreak.json`.
+- `--daybreak <mode>` overrides the saved selection for one session.
+
+The field is only added on the `openai-codex` provider: individual Daybreak
+approval is tied to the approved ChatGPT account and does not carry over to
+`OPENAI_API_KEY` requests. The `openai` provider with Sign in with ChatGPT can
+set the same field through `samplingParams` in `models.json`, but OpenAI does
+not document Daybreak entitlement for that token flow.
+
 ## OpenAI subscription usage
 
 [`pi-openai-usage`](https://pi.dev/packages/pi-openai-usage) is pinned in
