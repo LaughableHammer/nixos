@@ -71,7 +71,7 @@ let
   '';
 in
 {
-  imports = [ ./sandbox ./browser ];
+  imports = [ ./sandbox ./browser ../pentest ];
 
   systemd.user.slices.${lib.removeSuffix ".slice" agentSlice.name} = {
     Unit.Description = "Pi agent (low resource priority)";

@@ -328,3 +328,15 @@ The final time stays visible until the next request replaces it. A new session
 clears it. Nothing is written to the transcript or sent to the model.
 
 Pi's own per-tool timers are untouched.
+
+## Session profiles (`profiles/index.ts`)
+
+`/pentest` selects a one-way, branch-local profile. Only the command manager is
+always discovered. The manager reads `pi-profile.config` from `getBranch()` at
+`session_start`, registers the demo tool then, supplies paths at
+`resources_discover`, and appends instructions at `before_agent_start`.
+Pi 1.11.0 replaces the runtime on new/resume/fork and resets paths on reload.
+`/tree` reuses an additive loader, so crossing the activation point requires a
+fork instead. A one-shot process event passes a verification callback from the
+replacement runner to the command; it does not store the profile selection.
+See [profile resources and tests](../../pentest/README.md).

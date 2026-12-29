@@ -22,14 +22,18 @@ interface Balance {
 
 let cached: { at: number; balance: Balance } | undefined;
 let pending: Promise<Balance | undefined> | undefined;
+let inFlight: AbortController | undefined;
+/** Bumped on shutdown so a refresh that resumes late cannot touch a stale ctx. */
+let generation = 0;
 
 function isOpenRouter(model: ExtensionContext["model"]): boolean {
   return model?.provider === PROVIDER;
 }
 
-async function getJson(url: string, apiKey: string): Promise<any> {
+async function getJson(url: string, apiKey: string, signal: AbortSignal): Promise<any> {
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${apiKey}` },
+    signal,
   });
   if (!response.ok) {
     throw new Error(`OpenRouter ${new URL(url).pathname} returned ${response.status}`);
@@ -37,11 +41,11 @@ async function getJson(url: string, apiKey: string): Promise<any> {
   return response.json();
 }
 
-async function fetchBalance(ctx: ExtensionContext): Promise<Balance | undefined> {
+async function fetchBalance(ctx: ExtensionContext, signal: AbortSignal): Promise<Balance | undefined> {
   const apiKey = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER);
   if (!apiKey) return undefined;
 
-  const key = await getJson(KEY_API, apiKey);
+  const key = await getJson(KEY_API, apiKey, signal);
   const keyData = key?.data ?? {};
   const limit = typeof keyData.limit === "number" ? keyData.limit : null;
   const usage = typeof keyData.usage === "number" ? keyData.usage : 0;
@@ -49,7 +53,7 @@ async function fetchBalance(ctx: ExtensionContext): Promise<Balance | undefined>
     return { remaining: limit - usage, source: "key" };
   }
 
-  const credits = await getJson(CREDITS_API, apiKey);
+  const credits = await getJson(CREDITS_API, apiKey, signal);
   const creditData = credits?.data ?? {};
   const total = typeof creditData.total_credits === "number" ? creditData.total_credits : 0;
   const used = typeof creditData.total_usage === "number" ? creditData.total_usage : 0;
@@ -63,7 +67,9 @@ async function balance(ctx: ExtensionContext, force = false): Promise<Balance | 
   }
   if (pending) return pending;
 
-  pending = fetchBalance(ctx)
+  const controller = new AbortController();
+  inFlight = controller;
+  pending = fetchBalance(ctx, controller.signal)
     .then((value) => {
       if (value) cached = { at: Date.now(), balance: value };
       return value;
@@ -71,6 +77,7 @@ async function balance(ctx: ExtensionContext, force = false): Promise<Balance | 
     .catch(() => undefined)
     .finally(() => {
       pending = undefined;
+      if (inFlight === controller) inFlight = undefined;
     });
   return pending;
 }
@@ -88,25 +95,32 @@ function describe(balance: Balance): string {
 }
 
 async function refresh(ctx: ExtensionContext, force = false): Promise<void> {
-  if (!ctx.hasUI) return;
-  if (!isOpenRouter(ctx.model)) {
-    ctx.ui.setStatus(STATUS_KEY, undefined);
-    return;
-  }
+  const startedAt = generation;
+  try {
+    if (!ctx.hasUI) return;
+    if (!isOpenRouter(ctx.model)) {
+      ctx.ui.setStatus(STATUS_KEY, undefined);
+      return;
+    }
 
-  // Keep the last known value when a refresh fails.
-  const value = (await balance(ctx, force)) ?? cached?.balance;
-  if (!isOpenRouter(ctx.model)) {
-    ctx.ui.setStatus(STATUS_KEY, undefined);
-    return;
-  }
-  if (!value) {
-    ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("muted", "or: ?"));
-    return;
-  }
+    // Keep the last known value when a refresh fails.
+    const value = (await balance(ctx, force)) ?? cached?.balance;
+    if (generation !== startedAt) return;
+    if (!isOpenRouter(ctx.model)) {
+      ctx.ui.setStatus(STATUS_KEY, undefined);
+      return;
+    }
+    if (!value) {
+      ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("muted", "or: ?"));
+      return;
+    }
 
-  const color = value.remaining <= 0 ? "error" : value.remaining < 1 ? "warning" : "success";
-  ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg(color, `or: ${formatMoney(value.remaining)}`));
+    const color = value.remaining <= 0 ? "error" : value.remaining < 1 ? "warning" : "success";
+    ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg(color, `or: ${formatMoney(value.remaining)}`));
+  } catch {
+    // The session can close or be replaced while a fetch is in flight, which
+    // invalidates ctx. Nothing left to update in that case.
+  }
 }
 
 export default function openrouterBalanceExtension(pi: ExtensionAPI): void {
@@ -124,6 +138,10 @@ export default function openrouterBalanceExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", (_event, ctx) => {
+    generation += 1;
+    inFlight?.abort();
+    inFlight = undefined;
+    pending = undefined;
     if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
   });
 
