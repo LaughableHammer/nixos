@@ -3,6 +3,7 @@
 {
   imports = [
     ../../modules/home/ai/pi
+    ../../modules/home/security/pentesting.nix
     ../../modules/home/software/development.nix
     ../../modules/home/software/desktop-apps.nix
     ../../modules/home/software/notifications.nix

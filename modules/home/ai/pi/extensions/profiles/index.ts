@@ -41,13 +41,9 @@ export default function profiles(pi: ExtensionAPI) {
       promptPaths: loaded.promptPaths,
     };
   });
-  pi.on("before_agent_start", (event) => {
+  pi.on("before_agent_start", () => {
     if (!loaded?.instructions) return;
-    const options = event.systemPromptOptions;
-    if (options.forceSystemPrompt !== undefined) {
-      return { systemPrompt: `${event.systemPrompt}\n\n${loaded.instructions}` };
-    }
-    options.appendSystemPrompt = [options.appendSystemPrompt, loaded.instructions].filter(Boolean).join("\n\n");
+    return { systemPrompt: loaded.instructions };
   });
 
   // /tree alone reuses the loader. Pi can add paths but cannot retract them.

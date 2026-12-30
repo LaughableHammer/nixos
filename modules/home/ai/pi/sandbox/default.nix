@@ -481,8 +481,12 @@ let
           PI_SANDBOX_PATH="${sandboxBinPath}:/run/current-system/sw/bin"
           local profile
           profile="$(readlink -f "/etc/profiles/per-user/$(id -un)" 2>/dev/null || true)"
-          if [ -n "$profile" ] && [ -d "$profile/bin" ]; then
-            PI_SANDBOX_PATH="$PI_SANDBOX_PATH:$profile/bin"
+          PI_SANDBOX_USER_PROFILE=""
+          if [ -n "$profile" ] && [ -d "$profile" ]; then
+            PI_SANDBOX_USER_PROFILE="$profile"
+            if [ -d "$profile/bin" ]; then
+              PI_SANDBOX_PATH="$PI_SANDBOX_PATH:$profile/bin"
+            fi
           fi
           if [ -d "$HOME/.nix-profile/bin" ]; then
             PI_SANDBOX_PATH="$PI_SANDBOX_PATH:$HOME/.nix-profile/bin"
@@ -491,7 +495,8 @@ let
 
           export PI_SANDBOX_CWD PI_SANDBOX_WORKDIR PI_SANDBOX_SCRATCH PI_SANDBOX_MOUNT_ARGS_FILE
           export PI_SANDBOX_EXTRA_MOUNTS
-          export PI_SANDBOX_DOCKER_USER PI_SANDBOX_APK PI_SANDBOX_PATH PI_SANDBOX_PREPARED=1
+          export PI_SANDBOX_DOCKER_USER PI_SANDBOX_APK PI_SANDBOX_PATH PI_SANDBOX_USER_PROFILE
+          export PI_SANDBOX_PREPARED=1
           export PI_SANDBOX_CMD="$PI_SANDBOX_EXEC"
           export TMPDIR="$PI_SANDBOX_SCRATCH/host-tmp"
         }
@@ -650,6 +655,9 @@ let
           -v /nix/var/nix/profiles:/nix/var/nix/profiles:ro
           -v /run/current-system/sw/bin:/run/current-system/sw/bin:ro
         )
+        if [ -n "''${PI_SANDBOX_USER_PROFILE:-}" ]; then
+          args+=(-v "$PI_SANDBOX_USER_PROFILE:/opt/host-packages:ro")
+        fi
         # Project and extra-directory binds plus masks, in the order
         # pi_sandbox_compute_mounts emitted them.
         while IFS= read -r mount_arg; do
