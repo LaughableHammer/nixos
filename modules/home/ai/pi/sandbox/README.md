@@ -27,6 +27,8 @@ pi -copy           # no host mount: a private copy of the working directory in /
 pi -extraro DIR    # mount an extra directory read-only at its real path (repeatable)
 pi -extrarw DIR    # mount an extra directory read-write at its real path (repeatable)
 pi -local          # no network in the sandbox (combine with any of the above)
+pi -vpn FILE       # route target networks through a self-contained OpenVPN profile
+pi -vpn-route CIDR # add an IPv4 network to the VPN route (repeatable)
 pi -insecure       # no sandbox at all, tools run on the host
 pi -yes            # accept a broad-mount warning non-interactively
 ```
@@ -44,6 +46,24 @@ mode mounts nothing from the host.
 `-local` removes network access from the sandbox only; Pi still reaches the model
 provider. Copy files in from another terminal at the printed scratch path
 (available inside the container as `/tmp`).
+
+`-vpn FILE` starts a minimal OpenVPN gateway container and places the tool
+sandbox in its network namespace. Only the gateway receives `NET_ADMIN`, the
+TUN device and the profile mounted read-only; the agent cannot read the profile.
+The profile must be self-contained (embedded certificates/keys). Pushed target
+routes use the VPN, while `redirect-gateway` is ignored so ordinary web requests
+continue over Docker's normal Internet connection. If the profile/server does
+not supply target routes, add repeatable `-vpn-route CIDR` arguments; they are
+installed by OpenVPN and only affect the gateway namespace. For example:
+
+```bash
+pi -cwd -vpn ~/vpn/lab.ovpn \
+  -vpn-route 10.10.10.0/24 \
+  -vpn-route 10.129.5.20/32
+```
+
+`-vpn-route` currently accepts IPv4 CIDRs and requires `-vpn`. `-vpn` cannot be
+combined with `-local`, and requires rootless Docker to permit `/dev/net/tun`.
 
 Package and auth subcommands (`pi update`, `pi install`, `pi config`, `pi auth`,
 `pi --help`, …) always run on the host, because they need the host's network,
@@ -152,6 +172,7 @@ pi-sandbox-doctor rw
 PI_SANDBOX_DOCTOR_NET=0 pi-sandbox-doctor rw   # also checks that -local blocks egress
 pi-sandbox-doctor rw -extraro ~/data -extrarw ~/scratch  # also probes extra mounts
 pi-sandbox-shell -cwdro -local # interactive shell with the same mounts
+pi-sandbox-shell -cwdro -vpn ~/vpn/lab.ovpn -vpn-route 10.10.10.0/24
 pi-sandbox-shell -extraro ~/data -extrarw ~/scratch
 
 # Policy-only check used by resume: no scratch, no container

@@ -95,374 +95,399 @@ let
   # sandbox environment. Sourced by the launcher and the helper commands so the
   # policy exists in exactly one place.
   sandboxLib = pkgs.writeText "pi-sandbox-lib.sh" ''
-    # shellcheck shell=bash
-    PI_SANDBOX_MASK_PATHS=(
-    ${maskPathsBash}
-    )
+        # shellcheck shell=bash
+        PI_SANDBOX_MASK_PATHS=(
+        ${maskPathsBash}
+        )
 
-    # Static policy paths; a caller may override them before sourcing.
-    PI_SANDBOX_DOCKER="''${PI_SANDBOX_DOCKER:-${docker}}"
-    PI_SANDBOX_IMAGE="''${PI_SANDBOX_IMAGE:-${cfg.imageName}:${cfg.imageTag}}"
-    PI_SANDBOX_IMAGE_TAR="''${PI_SANDBOX_IMAGE_TAR:-${alpineImage}}"
-    PI_SANDBOX_TAR="''${PI_SANDBOX_TAR:-${tar}}"
-    PI_SANDBOX_NODE="''${PI_SANDBOX_NODE:-${node}}"
-    PI_SANDBOX_BASH="''${PI_SANDBOX_BASH:-${bash}}"
-    PI_SANDBOX_SANDBOXD="''${PI_SANDBOX_SANDBOXD:-${sandboxd}}"
+        # Static policy paths; a caller may override them before sourcing.
+        PI_SANDBOX_DOCKER="''${PI_SANDBOX_DOCKER:-${docker}}"
+        PI_SANDBOX_IMAGE="''${PI_SANDBOX_IMAGE:-${cfg.imageName}:${cfg.imageTag}}"
+        PI_SANDBOX_IMAGE_TAR="''${PI_SANDBOX_IMAGE_TAR:-${alpineImage}}"
+        PI_SANDBOX_TAR="''${PI_SANDBOX_TAR:-${tar}}"
+        PI_SANDBOX_NODE="''${PI_SANDBOX_NODE:-${node}}"
+        PI_SANDBOX_BASH="''${PI_SANDBOX_BASH:-${bash}}"
+        PI_SANDBOX_SANDBOXD="''${PI_SANDBOX_SANDBOXD:-${sandboxd}}"
 
-    pi_sandbox_log() { printf 'pi: sandbox: %s\n' "$*" >&2; }
-    pi_sandbox_die() { printf 'pi: sandbox: %s\n' "$*" >&2; exit 1; }
+        pi_sandbox_log() { printf 'pi: sandbox: %s\n' "$*" >&2; }
+        pi_sandbox_die() { printf 'pi: sandbox: %s\n' "$*" >&2; exit 1; }
 
-    pi_sandbox_sweep_stale() {
-      find /var/tmp -maxdepth 1 -name "pi-sandbox-$(id -u).*" -type d -user "$(id -u)" -mmin +720 \
-        -exec rm -rf {} + 2>/dev/null || true
-    }
+        pi_sandbox_sweep_stale() {
+          find /var/tmp -maxdepth 1 -name "pi-sandbox-$(id -u).*" -type d -user "$(id -u)" -mmin +720 \
+            -exec rm -rf {} + 2>/dev/null || true
+        }
 
-    # System roots, and anything that contains $HOME, are never mounted: they
-    # would expose credentials or trivially escalate to root (nix daemon socket,
-    # docker socket, /etc/shadow, other users' homes).
-    pi_sandbox_check_mount_root() {
-      local root="$1" protected
-      # Never expose browser control sockets, rootless Docker state, or its
-      # administrative socket through an explicit extra mount.
-      for protected in "$HOME/.pi" "$HOME/.local/share/docker"; do
-        protected="$(realpath -m -- "$protected")"
-        case "$root/" in
-          "$protected/"*) pi_sandbox_die "refusing private agent/browser state: $root" ;;
-        esac
-      done
-      case "$root" in
-        /run/* | /var/run/* | /proc/* | /sys/* | /dev/*)
-          pi_sandbox_die "refusing runtime/kernel paths that may expose host control interfaces: $root"
-          ;;
-      esac
-      case "$root" in
-        / | /home | /root | /nix | /nix/store | /nix/var | /etc | /usr | /var | /run | /tmp | /boot | /dev | /proc | /sys)
-          pi_sandbox_die "refusing to mount $root; run Pi from a project directory, or use -insecure"
-          ;;
-      esac
-      case "$HOME/" in
-        "$root"/*)
-          # $HOME itself is a broad mount (warned about below), but an ancestor of
-          # it exposes other homes and system paths.
-          if [ "$root" != "$HOME" ]; then
-            pi_sandbox_die "refusing to mount $root because it contains $HOME; run Pi from a project directory, or use -insecure"
-          fi
-          ;;
-      esac
-    }
-
-    # A mount is "broad" when it is the home directory itself or contains any
-    # masked path, i.e. when it exposes data the mask list exists to protect.
-    pi_sandbox_is_broad() {
-      local root="$1" entry
-      [ "$root" = "$HOME" ] && return 0
-      for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
-        case "$HOME/$entry/" in
-          "$root"/*) return 0 ;;
-        esac
-      done
-      return 1
-    }
-
-    pi_sandbox_warn_broad() {
-      local root="$1" entry
-      printf 'pi: sandbox: WARNING: %s is a broad mount.\n' "$root" >&2
-      printf 'pi: sandbox:   the agent can read everything under it except:\n' >&2
-      for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
-        [ -e "$HOME/$entry" ] || continue
-        case "$HOME/$entry/" in
-          "$root"/*) printf 'pi: sandbox:     %s (masked)\n' "$HOME/$entry" >&2 ;;
-        esac
-      done
-      if [ "''${PI_SANDBOX_NET:-1}" = "1" ]; then
-        printf 'pi: sandbox:   network is enabled, so anything it reads can leave this machine.\n' >&2
-      fi
-      printf 'pi: sandbox:   prefer a project directory, -cwdro for review, or -local for sensitive work.\n' >&2
-    }
-
-    pi_sandbox_confirm_broad() {
-      local answer
-      if [ "''${PI_SANDBOX_ASSUME_YES:-0}" = "1" ]; then
-        pi_sandbox_log "continuing with broad mount (-yes)"
-        return 0
-      fi
-      if [ -t 0 ] && [ -t 2 ]; then
-        read -r -p "pi: sandbox: continue with this broad mount? [y/N] " answer
-        case "$answer" in
-          y | Y | yes | YES) return 0 ;;
-        esac
-        pi_sandbox_die "aborted"
-      fi
-      pi_sandbox_die "refusing a broad mount without a terminal; pass -yes to accept, or -insecure"
-    }
-
-    # Validate one `-extraro`/`-extrarw` argument and print a `mode:realpath`
-    # record. Resolving here keeps relative paths anchored to the launcher's
-    # working directory rather than to whatever later re-runs prepare.
-    pi_sandbox_extra_record() {
-      local mode="$1" path="$2" flag="$3"
-      [ -d "$path" ] || pi_sandbox_die "$flag: not a directory: $path"
-      printf '%s:%s\n' "$mode" "$(realpath -- "$path")"
-    }
-
-    # Load PI_SANDBOX_EXTRA_MOUNTS into PI_SANDBOX_EXTRAS, re-validating each
-    # record so a re-run of prepare (pi-sandbox-exec) enforces the same policy.
-    pi_sandbox_load_extras() {
-      local record mode path
-      PI_SANDBOX_EXTRAS=()
-      [ -n "''${PI_SANDBOX_EXTRA_MOUNTS:-}" ] || return 0
-      while IFS= read -r record; do
-        [ -n "$record" ] || continue
-        mode="''${record%%:*}"
-        path="''${record#*:}"
-        case "$mode" in
-          ro | rw) ;;
-          *) pi_sandbox_die "invalid extra mount record: $record" ;;
-        esac
-        [ -d "$path" ] || pi_sandbox_die "-extraro/-extrarw: not a directory: $path"
-        PI_SANDBOX_EXTRAS+=("$mode:$(realpath -- "$path")")
-      done <<< "$PI_SANDBOX_EXTRA_MOUNTS"
-    }
-
-    # Append a `mode:realpath` mount root. Duplicate paths and extras already
-    # covered by another root are dropped rather than refused, so `-cwd
-    # -extrarw .` is harmless. Roots may nest; masking dedupes by destination and
-    # so still applies inside a nested mount.
-    pi_sandbox_add_mount_root() {
-      local mode="$1" path="$2" existing other
-      for existing in ''${PI_SANDBOX_MOUNT_ROOTS[@]+"''${PI_SANDBOX_MOUNT_ROOTS[@]}"}; do
-        other="''${existing#*:}"
-        if [ "$other" = "$path" ]; then
-          pi_sandbox_log "$path is already mounted; ignoring duplicate"
-          return 0
-        fi
-        case "$path/" in
-          "$other"/*)
-            pi_sandbox_log "$path is already inside $other; not mounting it again"
-            return 0
-            ;;
-        esac
-      done
-      PI_SANDBOX_MOUNT_ROOTS+=("$mode:$path")
-    }
-
-    # Emit every host mount argument: one bind per mount root, then masks for the
-    # sensitive host paths that live inside any of them. Masks are appended last
-    # so they always override the bind that contains them.
-    pi_sandbox_compute_mounts() {
-      local scratch="$1" out="$2"
-      : > "$out"
-      [ "''${#PI_SANDBOX_MOUNT_ROOTS[@]}" -gt 0 ] || return 0
-      : > "$scratch/.mask-empty"
-      local record mode root entry other abs skip
-      declare -A masked=()
-      for record in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
-        mode="''${record%%:*}"
-        root="''${record#*:}"
-        if [ "$mode" = "rw" ]; then
-          printf -- '-v\n%s:%s\n' "$root" "$root" >> "$out"
-        else
-          printf -- '-v\n%s:%s:ro\n' "$root" "$root" >> "$out"
-        fi
-      done
-      for record in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
-        root="''${record#*:}"
-        for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
-          abs="$HOME/$entry"
-          [ -e "$abs" ] || continue
-          case "$abs/" in
-            "$root"/*) ;;
-            *) continue ;;
-          esac
-          skip=0
-          for other in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
-            [ "$other" = "$entry" ] && continue
-            case "$entry" in "$other"/*) skip=1 ;; esac
+        # System roots, and anything that contains $HOME, are never mounted: they
+        # would expose credentials or trivially escalate to root (nix daemon socket,
+        # docker socket, /etc/shadow, other users' homes).
+        pi_sandbox_check_mount_root() {
+          local root="$1" protected
+          # Never expose browser control sockets, rootless Docker state, or its
+          # administrative socket through an explicit extra mount.
+          for protected in "$HOME/.pi" "$HOME/.local/share/docker"; do
+            protected="$(realpath -m -- "$protected")"
+            case "$root/" in
+              "$protected/"*) pi_sandbox_die "refusing private agent/browser state: $root" ;;
+            esac
           done
-          [ "$skip" = "1" ] && continue
-          [ -z "''${masked[$abs]:-}" ] || continue
-          masked[$abs]=1
-          if [ -d "$abs" ]; then
-            printf -- '--tmpfs\n%s\n' "$abs:rw,size=1m,mode=0700" >> "$out"
-          else
-            printf -- '-v\n%s:%s:ro\n' "$scratch/.mask-empty" "$abs" >> "$out"
+          case "$root" in
+            /run/* | /var/run/* | /proc/* | /sys/* | /dev/*)
+              pi_sandbox_die "refusing runtime/kernel paths that may expose host control interfaces: $root"
+              ;;
+          esac
+          case "$root" in
+            / | /home | /root | /nix | /nix/store | /nix/var | /etc | /usr | /var | /run | /tmp | /boot | /dev | /proc | /sys)
+              pi_sandbox_die "refusing to mount $root; run Pi from a project directory, or use -insecure"
+              ;;
+          esac
+          case "$HOME/" in
+            "$root"/*)
+              # $HOME itself is a broad mount (warned about below), but an ancestor of
+              # it exposes other homes and system paths.
+              if [ "$root" != "$HOME" ]; then
+                pi_sandbox_die "refusing to mount $root because it contains $HOME; run Pi from a project directory, or use -insecure"
+              fi
+              ;;
+          esac
+        }
+
+        # A mount is "broad" when it is the home directory itself or contains any
+        # masked path, i.e. when it exposes data the mask list exists to protect.
+        pi_sandbox_is_broad() {
+          local root="$1" entry
+          [ "$root" = "$HOME" ] && return 0
+          for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
+            case "$HOME/$entry/" in
+              "$root"/*) return 0 ;;
+            esac
+          done
+          return 1
+        }
+
+        pi_sandbox_warn_broad() {
+          local root="$1" entry
+          printf 'pi: sandbox: WARNING: %s is a broad mount.\n' "$root" >&2
+          printf 'pi: sandbox:   the agent can read everything under it except:\n' >&2
+          for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
+            [ -e "$HOME/$entry" ] || continue
+            case "$HOME/$entry/" in
+              "$root"/*) printf 'pi: sandbox:     %s (masked)\n' "$HOME/$entry" >&2 ;;
+            esac
+          done
+          if [ "''${PI_SANDBOX_NET:-1}" = "1" ]; then
+            printf 'pi: sandbox:   network is enabled, so anything it reads can leave this machine.\n' >&2
           fi
-        done
-      done
-    }
+          printf 'pi: sandbox:   prefer a project directory, -cwdro for review, or -local for sensitive work.\n' >&2
+        }
 
-    pi_sandbox_detect_rootless() {
-      # The per-user socket under $XDG_RUNTIME_DIR is the rootless daemon; skip
-      # an extra `docker info` round trip on the common path.
-      [ "''${PI_SANDBOX_ROOTLESS_HINT:-0}" = "1" ] && return 0
-      local options
-      options="$("$PI_SANDBOX_DOCKER" info --format '{{json .SecurityOptions}}' 2>/dev/null || true)"
-      case "$options" in
-        *rootless*) return 0 ;;
-      esac
-      return 1
-    }
+        pi_sandbox_confirm_broad() {
+          local answer
+          if [ "''${PI_SANDBOX_ASSUME_YES:-0}" = "1" ]; then
+            pi_sandbox_log "continuing with broad mount (-yes)"
+            return 0
+          fi
+          if [ -t 0 ] && [ -t 2 ]; then
+            read -r -p "pi: sandbox: continue with this broad mount? [y/N] " answer
+            case "$answer" in
+              y | Y | yes | YES) return 0 ;;
+            esac
+            pi_sandbox_die "aborted"
+          fi
+          pi_sandbox_die "refusing a broad mount without a terminal; pass -yes to accept, or -insecure"
+        }
 
-    # Prefer the rootless daemon when it is available: container root maps to the
-    # invoking user, so apk works without writing root-owned files to the host.
-    # The user's other Docker usage is unaffected because this is exported only
-    # for sandbox runs.
-    pi_sandbox_select_docker() {
-      local sock="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
-      if [ -z "''${DOCKER_HOST:-}" ] && [ -S "$sock" ]; then
-        export DOCKER_HOST="unix://$sock"
-        export PI_SANDBOX_ROOTLESS_HINT=1
-      fi
-    }
+        # Validate one `-extraro`/`-extrarw` argument and print a `mode:realpath`
+        # record. Resolving here keeps relative paths anchored to the launcher's
+        # working directory rather than to whatever later re-runs prepare.
+        pi_sandbox_extra_record() {
+          local mode="$1" path="$2" flag="$3"
+          [ -d "$path" ] || pi_sandbox_die "$flag: not a directory: $path"
+          printf '%s:%s\n' "$mode" "$(realpath -- "$path")"
+        }
 
-    pi_sandbox_ensure_image() {
-      # One CLI round trip on the common path: if the image exists the daemon is
-      # obviously reachable. Only probe `docker info` when we may need to load.
-      "$PI_SANDBOX_DOCKER" image inspect "$PI_SANDBOX_IMAGE" >/dev/null 2>&1 && return 0
-      "$PI_SANDBOX_DOCKER" info >/dev/null 2>&1 \
-        || pi_sandbox_die "cannot reach the Docker daemon; start Docker or use -insecure"
-      pi_sandbox_log "loading sandbox image $PI_SANDBOX_IMAGE"
-      (
-        flock 9
-        "$PI_SANDBOX_DOCKER" image inspect "$PI_SANDBOX_IMAGE" >/dev/null 2>&1 && exit 0
-        "$PI_SANDBOX_DOCKER" load < "$PI_SANDBOX_IMAGE_TAR" >/dev/null
-      ) 9>"''${XDG_RUNTIME_DIR:-/tmp}/pi-sandbox-image.lock" \
-        || pi_sandbox_die "failed to load the sandbox image"
-    }
+        pi_sandbox_vpn_file() {
+          local path="$1" resolved
+          [ -f "$path" ] && [ -r "$path" ] || pi_sandbox_die "-vpn: not a readable file: $path"
+          resolved="$(realpath -- "$path")"
+          case "$resolved" in
+            /proc/* | /sys/* | /dev/* | /run/*) pi_sandbox_die "-vpn: refusing runtime path: $resolved" ;;
+          esac
+          printf '%s\n' "$resolved"
+        }
 
-    # `-copy`: run against a private copy of the project, mounting nothing from
-    # the host. Masked paths are excluded so credentials are not copied in.
-    pi_sandbox_seed_copy() {
-      local root="$1" work="$2" entry excludes=()
-      mkdir -p "$work"
-      for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
-        [ -e "$root/$entry" ] || continue
-        excludes+=(--exclude="./$entry")
-      done
-      pi_sandbox_log "copying $root into the sandbox (no host mount)"
-      if ! "$PI_SANDBOX_TAR" -C "$root" -cf - "''${excludes[@]}" . 2>/dev/null \
-        | "$PI_SANDBOX_TAR" -C "$work" -xf - 2>/dev/null; then
-        pi_sandbox_die "failed to copy $root into the sandbox"
-      fi
-    }
+        pi_sandbox_vpn_route() {
+          local cidr="$1"
+          ${pkgs.python3}/bin/python3 - "$cidr" <<'PY'
+    import ipaddress
+    import sys
 
-    # Resolve a mode/network/extra-mount combination into mount roots, the
-    # container working directory and the host cwd. This is the policy-only
-    # half of prepare: it never creates scratch state, loads images or prints
-    # warnings, so the resume preflight can use it without side effects.
-    pi_sandbox_plan() {
-      local mount_root
-      mount_root="$(realpath -- "$PWD")"
-      pi_sandbox_select_docker
-      pi_sandbox_load_extras
+    try:
+        network = ipaddress.IPv4Network(sys.argv[1], strict=False)
+    except ValueError as error:
+        print(f"pi: sandbox: -vpn-route: {error}", file=sys.stderr)
+        raise SystemExit(1)
+    print(network.network_address, network.netmask)
+    PY
+        }
 
-      PI_SANDBOX_CWD=""
-      PI_SANDBOX_WORKDIR="/tmp"
-      PI_SANDBOX_MOUNT_ROOTS=()
-      case "$PI_SANDBOX_MODE" in
-        rw | ro)
-          PI_SANDBOX_CWD="$mount_root"
-          PI_SANDBOX_WORKDIR="$mount_root"
-          pi_sandbox_add_mount_root "$PI_SANDBOX_MODE" "$mount_root"
-          ;;
-        copy)
-          # `-copy` promises that nothing outside the scratch directory comes
-          # from the host; an extra mount would break that.
-          [ "''${#PI_SANDBOX_EXTRAS[@]}" -eq 0 ] \
-            || pi_sandbox_die "-copy cannot be combined with -extraro/-extrarw (nothing is mounted from the host)"
-          pi_sandbox_check_mount_root "$mount_root"
-          PI_SANDBOX_WORKDIR="/tmp/work"
-          ;;
-        none) ;;
-        *) pi_sandbox_die "unknown mode: $PI_SANDBOX_MODE" ;;
-      esac
+        # Load PI_SANDBOX_EXTRA_MOUNTS into PI_SANDBOX_EXTRAS, re-validating each
+        # record so a re-run of prepare (pi-sandbox-exec) enforces the same policy.
+        pi_sandbox_load_extras() {
+          local record mode path
+          PI_SANDBOX_EXTRAS=()
+          [ -n "''${PI_SANDBOX_EXTRA_MOUNTS:-}" ] || return 0
+          while IFS= read -r record; do
+            [ -n "$record" ] || continue
+            mode="''${record%%:*}"
+            path="''${record#*:}"
+            case "$mode" in
+              ro | rw) ;;
+              *) pi_sandbox_die "invalid extra mount record: $record" ;;
+            esac
+            [ -d "$path" ] || pi_sandbox_die "-extraro/-extrarw: not a directory: $path"
+            PI_SANDBOX_EXTRAS+=("$mode:$(realpath -- "$path")")
+          done <<< "$PI_SANDBOX_EXTRA_MOUNTS"
+        }
 
-      local extra
-      for extra in "''${PI_SANDBOX_EXTRAS[@]}"; do
-        pi_sandbox_add_mount_root "''${extra%%:*}" "''${extra#*:}"
-      done
+        # Append a `mode:realpath` mount root. Duplicate paths and extras already
+        # covered by another root are dropped rather than refused, so `-cwd
+        # -extrarw .` is harmless. Roots may nest; masking dedupes by destination and
+        # so still applies inside a nested mount.
+        pi_sandbox_add_mount_root() {
+          local mode="$1" path="$2" existing other
+          for existing in ''${PI_SANDBOX_MOUNT_ROOTS[@]+"''${PI_SANDBOX_MOUNT_ROOTS[@]}"}; do
+            other="''${existing#*:}"
+            if [ "$other" = "$path" ]; then
+              pi_sandbox_log "$path is already mounted; ignoring duplicate"
+              return 0
+            fi
+            case "$path/" in
+              "$other"/*)
+                pi_sandbox_log "$path is already inside $other; not mounting it again"
+                return 0
+                ;;
+            esac
+          done
+          PI_SANDBOX_MOUNT_ROOTS+=("$mode:$path")
+        }
 
-      local root
-      for root in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
-        pi_sandbox_check_mount_root "''${root#*:}"
-      done
-    }
+        # Emit every host mount argument: one bind per mount root, then masks for the
+        # sensitive host paths that live inside any of them. Masks are appended last
+        # so they always override the bind that contains them.
+        pi_sandbox_compute_mounts() {
+          local scratch="$1" out="$2"
+          : > "$out"
+          [ "''${#PI_SANDBOX_MOUNT_ROOTS[@]}" -gt 0 ] || return 0
+          : > "$scratch/.mask-empty"
+          local record mode root entry other abs skip
+          declare -A masked=()
+          for record in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
+            mode="''${record%%:*}"
+            root="''${record#*:}"
+            if [ "$mode" = "rw" ]; then
+              printf -- '-v\n%s:%s\n' "$root" "$root" >> "$out"
+            else
+              printf -- '-v\n%s:%s:ro\n' "$root" "$root" >> "$out"
+            fi
+          done
+          for record in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
+            root="''${record#*:}"
+            for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
+              abs="$HOME/$entry"
+              [ -e "$abs" ] || continue
+              case "$abs/" in
+                "$root"/*) ;;
+                *) continue ;;
+              esac
+              skip=0
+              for other in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
+                [ "$other" = "$entry" ] && continue
+                case "$entry" in "$other"/*) skip=1 ;; esac
+              done
+              [ "$skip" = "1" ] && continue
+              [ -z "''${masked[$abs]:-}" ] || continue
+              masked[$abs]=1
+              if [ -d "$abs" ]; then
+                printf -- '--tmpfs\n%s\n' "$abs:rw,size=1m,mode=0700" >> "$out"
+              else
+                printf -- '-v\n%s:%s:ro\n' "$scratch/.mask-empty" "$abs" >> "$out"
+              fi
+            done
+          done
+        }
 
-    # Populate PI_SANDBOX_* for one run. Expects PI_SANDBOX_MODE and
-    # PI_SANDBOX_NET to be set by the caller.
-    pi_sandbox_prepare() {
-      if [ "''${PI_SANDBOX_PREPARED:-0}" = "1" ]; then
-        return 0
-      fi
+        pi_sandbox_detect_rootless() {
+          # The per-user socket under $XDG_RUNTIME_DIR is the rootless daemon; skip
+          # an extra `docker info` round trip on the common path.
+          [ "''${PI_SANDBOX_ROOTLESS_HINT:-0}" = "1" ] && return 0
+          local options
+          options="$("$PI_SANDBOX_DOCKER" info --format '{{json .SecurityOptions}}' 2>/dev/null || true)"
+          case "$options" in
+            *rootless*) return 0 ;;
+          esac
+          return 1
+        }
 
-      pi_sandbox_plan
+        # Prefer the rootless daemon when it is available: container root maps to the
+        # invoking user, so apk works without writing root-owned files to the host.
+        # The user's other Docker usage is unaffected because this is exported only
+        # for sandbox runs.
+        pi_sandbox_select_docker() {
+          local sock="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
+          if [ -z "''${DOCKER_HOST:-}" ] && [ -S "$sock" ]; then
+            export DOCKER_HOST="unix://$sock"
+            export PI_SANDBOX_ROOTLESS_HINT=1
+          fi
+        }
 
-      # Warn about every broad root before anything is created, so one
-      # confirmation covers the whole run.
-      local root broad_roots=()
-      for root in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
-        root="''${root#*:}"
-        if pi_sandbox_is_broad "$root"; then
-          broad_roots+=("$root")
-        fi
-      done
-      for root in "''${broad_roots[@]}"; do
-        pi_sandbox_warn_broad "$root"
-      done
-      if [ "''${#broad_roots[@]}" -gt 0 ]; then
-        pi_sandbox_confirm_broad
-      fi
+        pi_sandbox_ensure_image() {
+          # One CLI round trip on the common path: if the image exists the daemon is
+          # obviously reachable. Only probe `docker info` when we may need to load.
+          "$PI_SANDBOX_DOCKER" image inspect "$PI_SANDBOX_IMAGE" >/dev/null 2>&1 && return 0
+          "$PI_SANDBOX_DOCKER" info >/dev/null 2>&1 \
+            || pi_sandbox_die "cannot reach the Docker daemon; start Docker or use -insecure"
+          pi_sandbox_log "loading sandbox image $PI_SANDBOX_IMAGE"
+          (
+            flock 9
+            "$PI_SANDBOX_DOCKER" image inspect "$PI_SANDBOX_IMAGE" >/dev/null 2>&1 && exit 0
+            "$PI_SANDBOX_DOCKER" load < "$PI_SANDBOX_IMAGE_TAR" >/dev/null
+          ) 9>"''${XDG_RUNTIME_DIR:-/tmp}/pi-sandbox-image.lock" \
+            || pi_sandbox_die "failed to load the sandbox image"
+        }
 
-      pi_sandbox_sweep_stale
-      PI_SANDBOX_SCRATCH="$(mktemp -d "/var/tmp/pi-sandbox-$(id -u).XXXXXXXX")"
-      chmod 700 "$PI_SANDBOX_SCRATCH"
-      mkdir -p "$PI_SANDBOX_SCRATCH/home" "$PI_SANDBOX_SCRATCH/host-tmp"
+        # `-copy`: run against a private copy of the project, mounting nothing from
+        # the host. Masked paths are excluded so credentials are not copied in.
+        pi_sandbox_seed_copy() {
+          local root="$1" work="$2" entry excludes=()
+          mkdir -p "$work"
+          for entry in "''${PI_SANDBOX_MASK_PATHS[@]}"; do
+            [ -e "$root/$entry" ] || continue
+            excludes+=(--exclude="./$entry")
+          done
+          pi_sandbox_log "copying $root into the sandbox (no host mount)"
+          if ! "$PI_SANDBOX_TAR" -C "$root" -cf - "''${excludes[@]}" . 2>/dev/null \
+            | "$PI_SANDBOX_TAR" -C "$work" -xf - 2>/dev/null; then
+            pi_sandbox_die "failed to copy $root into the sandbox"
+          fi
+        }
 
-      PI_SANDBOX_MOUNT_ARGS_FILE="$PI_SANDBOX_SCRATCH/.mount-args"
-      pi_sandbox_compute_mounts "$PI_SANDBOX_SCRATCH" "$PI_SANDBOX_MOUNT_ARGS_FILE"
+        # Resolve a mode/network/extra-mount combination into mount roots, the
+        # container working directory and the host cwd. This is the policy-only
+        # half of prepare: it never creates scratch state, loads images or prints
+        # warnings, so the resume preflight can use it without side effects.
+        pi_sandbox_plan() {
+          local mount_root
+          mount_root="$(realpath -- "$PWD")"
+          pi_sandbox_select_docker
+          pi_sandbox_load_extras
 
-      if [ "$PI_SANDBOX_MODE" = "copy" ]; then
-        pi_sandbox_seed_copy "$(realpath -- "$PWD")" "$PI_SANDBOX_SCRATCH/work"
-      fi
+          PI_SANDBOX_CWD=""
+          PI_SANDBOX_WORKDIR="/tmp"
+          PI_SANDBOX_MOUNT_ROOTS=()
+          case "$PI_SANDBOX_MODE" in
+            rw | ro)
+              PI_SANDBOX_CWD="$mount_root"
+              PI_SANDBOX_WORKDIR="$mount_root"
+              pi_sandbox_add_mount_root "$PI_SANDBOX_MODE" "$mount_root"
+              ;;
+            copy)
+              # `-copy` promises that nothing outside the scratch directory comes
+              # from the host; an extra mount would break that.
+              [ "''${#PI_SANDBOX_EXTRAS[@]}" -eq 0 ] \
+                || pi_sandbox_die "-copy cannot be combined with -extraro/-extrarw (nothing is mounted from the host)"
+              pi_sandbox_check_mount_root "$mount_root"
+              PI_SANDBOX_WORKDIR="/tmp/work"
+              ;;
+            none) ;;
+            *) pi_sandbox_die "unknown mode: $PI_SANDBOX_MODE" ;;
+          esac
 
-      # Give tools a writable home and a git identity that does not depend on the
-      # (masked) host configuration.
-      printf '[user]\n\tname = %s\n\temail = %s\n[safe]\n\tdirectory = *\n' \
-        ${lib.escapeShellArg cfg.gitIdentity.name} ${lib.escapeShellArg cfg.gitIdentity.email} \
-        > "$PI_SANDBOX_SCRATCH/home/.gitconfig"
+          local extra
+          for extra in "''${PI_SANDBOX_EXTRAS[@]}"; do
+            pi_sandbox_add_mount_root "''${extra%%:*}" "''${extra#*:}"
+          done
 
-      PI_SANDBOX_DOCKER_USER=""
-      if pi_sandbox_detect_rootless; then
-        PI_SANDBOX_APK="1"
-      else
-        PI_SANDBOX_APK="0"
-        PI_SANDBOX_DOCKER_USER="$(id -u):$(id -g)"
-        pi_sandbox_log "Docker is not rootless; running as $(id -u):$(id -g) (apk installs unavailable)"
-      fi
+          local root
+          for root in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
+            pi_sandbox_check_mount_root "''${root#*:}"
+          done
+        }
 
-      PI_SANDBOX_PATH="${sandboxBinPath}:/run/current-system/sw/bin"
-      local profile
-      profile="$(readlink -f "/etc/profiles/per-user/$(id -un)" 2>/dev/null || true)"
-      if [ -n "$profile" ] && [ -d "$profile/bin" ]; then
-        PI_SANDBOX_PATH="$PI_SANDBOX_PATH:$profile/bin"
-      fi
-      if [ -d "$HOME/.nix-profile/bin" ]; then
-        PI_SANDBOX_PATH="$PI_SANDBOX_PATH:$HOME/.nix-profile/bin"
-      fi
-      PI_SANDBOX_PATH="$PI_SANDBOX_PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        # Populate PI_SANDBOX_* for one run. Expects PI_SANDBOX_MODE and
+        # PI_SANDBOX_NET to be set by the caller.
+        pi_sandbox_prepare() {
+          if [ "''${PI_SANDBOX_PREPARED:-0}" = "1" ]; then
+            return 0
+          fi
 
-      export PI_SANDBOX_CWD PI_SANDBOX_WORKDIR PI_SANDBOX_SCRATCH PI_SANDBOX_MOUNT_ARGS_FILE
-      export PI_SANDBOX_EXTRA_MOUNTS
-      export PI_SANDBOX_DOCKER_USER PI_SANDBOX_APK PI_SANDBOX_PATH PI_SANDBOX_PREPARED=1
-      export PI_SANDBOX_CMD="$PI_SANDBOX_EXEC"
-      export TMPDIR="$PI_SANDBOX_SCRATCH/host-tmp"
-    }
+          pi_sandbox_plan
 
-    pi_sandbox_cleanup() {
-      [ -n "''${PI_SANDBOX_SCRATCH:-}" ] || return 0
-      [ -d "$PI_SANDBOX_SCRATCH" ] || return 0
-      rm -rf "$PI_SANDBOX_SCRATCH"
-    }
+          # Warn about every broad root before anything is created, so one
+          # confirmation covers the whole run.
+          local root broad_roots=()
+          for root in "''${PI_SANDBOX_MOUNT_ROOTS[@]}"; do
+            root="''${root#*:}"
+            if pi_sandbox_is_broad "$root"; then
+              broad_roots+=("$root")
+            fi
+          done
+          for root in "''${broad_roots[@]}"; do
+            pi_sandbox_warn_broad "$root"
+          done
+          if [ "''${#broad_roots[@]}" -gt 0 ]; then
+            pi_sandbox_confirm_broad
+          fi
+
+          pi_sandbox_sweep_stale
+          PI_SANDBOX_SCRATCH="$(mktemp -d "/var/tmp/pi-sandbox-$(id -u).XXXXXXXX")"
+          chmod 700 "$PI_SANDBOX_SCRATCH"
+          mkdir -p "$PI_SANDBOX_SCRATCH/home" "$PI_SANDBOX_SCRATCH/host-tmp"
+
+          PI_SANDBOX_MOUNT_ARGS_FILE="$PI_SANDBOX_SCRATCH/.mount-args"
+          pi_sandbox_compute_mounts "$PI_SANDBOX_SCRATCH" "$PI_SANDBOX_MOUNT_ARGS_FILE"
+
+          if [ "$PI_SANDBOX_MODE" = "copy" ]; then
+            pi_sandbox_seed_copy "$(realpath -- "$PWD")" "$PI_SANDBOX_SCRATCH/work"
+          fi
+
+          # Give tools a writable home and a git identity that does not depend on the
+          # (masked) host configuration.
+          printf '[user]\n\tname = %s\n\temail = %s\n[safe]\n\tdirectory = *\n' \
+            ${lib.escapeShellArg cfg.gitIdentity.name} ${lib.escapeShellArg cfg.gitIdentity.email} \
+            > "$PI_SANDBOX_SCRATCH/home/.gitconfig"
+
+          PI_SANDBOX_DOCKER_USER=""
+          if pi_sandbox_detect_rootless; then
+            PI_SANDBOX_APK="1"
+          else
+            PI_SANDBOX_APK="0"
+            PI_SANDBOX_DOCKER_USER="$(id -u):$(id -g)"
+            pi_sandbox_log "Docker is not rootless; running as $(id -u):$(id -g) (apk installs unavailable)"
+          fi
+
+          PI_SANDBOX_PATH="${sandboxBinPath}:/run/current-system/sw/bin"
+          local profile
+          profile="$(readlink -f "/etc/profiles/per-user/$(id -un)" 2>/dev/null || true)"
+          if [ -n "$profile" ] && [ -d "$profile/bin" ]; then
+            PI_SANDBOX_PATH="$PI_SANDBOX_PATH:$profile/bin"
+          fi
+          if [ -d "$HOME/.nix-profile/bin" ]; then
+            PI_SANDBOX_PATH="$PI_SANDBOX_PATH:$HOME/.nix-profile/bin"
+          fi
+          PI_SANDBOX_PATH="$PI_SANDBOX_PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+          export PI_SANDBOX_CWD PI_SANDBOX_WORKDIR PI_SANDBOX_SCRATCH PI_SANDBOX_MOUNT_ARGS_FILE
+          export PI_SANDBOX_EXTRA_MOUNTS
+          export PI_SANDBOX_DOCKER_USER PI_SANDBOX_APK PI_SANDBOX_PATH PI_SANDBOX_PREPARED=1
+          export PI_SANDBOX_CMD="$PI_SANDBOX_EXEC"
+          export TMPDIR="$PI_SANDBOX_SCRATCH/host-tmp"
+        }
+
+        pi_sandbox_cleanup() {
+          [ -n "''${PI_SANDBOX_SCRATCH:-}" ] || return 0
+          [ -d "$PI_SANDBOX_SCRATCH" ] || return 0
+          rm -rf "$PI_SANDBOX_SCRATCH"
+        }
   '';
 
   # Runs a command inside a fresh sandbox container. The extension spawns
@@ -492,6 +517,46 @@ let
         fi
         [ "''${#entry[@]}" -gt 0 ] || pi_sandbox_die "pi-sandbox-exec: no command given"
 
+        vpn_name=""
+        if [ -n "''${PI_SANDBOX_VPN_FILE:-}" ]; then
+          [ "''${PI_SANDBOX_NET:-1}" = "1" ] || pi_sandbox_die "-vpn cannot be combined with -local"
+          vpn_name="pi-sandbox-vpn-$$"
+          pi_sandbox_log "starting VPN gateway"
+          vpn_route_args=()
+          while read -r network netmask; do
+            [ -n "$network" ] && vpn_route_args+=(--route "$network" "$netmask")
+          done <<< "''${PI_SANDBOX_VPN_ROUTES:-}"
+          "$PI_SANDBOX_DOCKER" run --detach --rm --init \
+            --name "$vpn_name" \
+            --label pi-sandbox-vpn=1 \
+            --cap-drop ALL --cap-add NET_ADMIN \
+            --device /dev/net/tun \
+            --security-opt no-new-privileges \
+            -v "$PI_SANDBOX_VPN_FILE:/vpn/config.ovpn:ro" \
+            -v /nix/store:/nix/store:ro \
+            --entrypoint ${pkgs.openvpn}/bin/openvpn \
+            "$PI_SANDBOX_IMAGE" \
+            --config /vpn/config.ovpn --pull-filter ignore redirect-gateway "''${vpn_route_args[@]}" >/dev/null \
+            || pi_sandbox_die "failed to start VPN gateway (rootless Docker must allow /dev/net/tun)"
+          trap '"$PI_SANDBOX_DOCKER" rm -f "$vpn_name" >/dev/null 2>&1 || true' EXIT INT TERM
+          ready=0
+          for _ in $(seq 1 50); do
+            if "$PI_SANDBOX_DOCKER" logs "$vpn_name" 2>&1 | grep -q "Initialization Sequence Completed"; then
+              ready=1
+              break
+            fi
+            if ! "$PI_SANDBOX_DOCKER" inspect "$vpn_name" >/dev/null 2>&1; then
+              "$PI_SANDBOX_DOCKER" logs "$vpn_name" >&2 || true
+              pi_sandbox_die "VPN gateway exited before connecting"
+            fi
+            sleep 0.2
+          done
+          [ "$ready" = "1" ] || {
+            "$PI_SANDBOX_DOCKER" logs "$vpn_name" >&2 || true
+            pi_sandbox_die "VPN gateway did not finish connecting"
+          }
+        fi
+
         args=(
           run --rm --interactive --init
           --name "pi-sandbox-$$"
@@ -502,7 +567,9 @@ let
           --cpus ${toString cfg.limits.cpus}
           --workdir "$PI_SANDBOX_WORKDIR"
         )
-        if [ "''${PI_SANDBOX_NET:-1}" = "0" ]; then
+        if [ -n "$vpn_name" ]; then
+          args+=(--network "container:$vpn_name")
+        elif [ "''${PI_SANDBOX_NET:-1}" = "0" ]; then
           args+=(--network none)
         fi
         if [ -n "$PI_SANDBOX_DOCKER_USER" ]; then
@@ -549,7 +616,13 @@ let
         )
         args+=("''${entry[@]}")
 
-        exec "$PI_SANDBOX_DOCKER" "''${args[@]}"
+        "$PI_SANDBOX_DOCKER" "''${args[@]}"
+        status=$?
+        if [ -n "$vpn_name" ]; then
+          "$PI_SANDBOX_DOCKER" rm -f "$vpn_name" >/dev/null 2>&1 || true
+          trap - EXIT INT TERM
+        fi
+        exit "$status"
   '';
 
   # Machine-readable policy check used by the resume extension. It validates the
@@ -623,14 +696,26 @@ let
 
     PI_SANDBOX_MODE="none"
     PI_SANDBOX_NET="1"
+    PI_SANDBOX_VPN_FILE=""
     PI_SANDBOX_ASSUME_YES=0
     extra_mounts=()
+    vpn_routes=()
     while [ "$#" -gt 0 ]; do
       case "$1" in
         -cwd) PI_SANDBOX_MODE="rw" ;;
         -cwdro) PI_SANDBOX_MODE="ro" ;;
         -copy) PI_SANDBOX_MODE="copy" ;;
         -local) PI_SANDBOX_NET="0" ;;
+        -vpn | --vpn)
+          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires a self-contained OpenVPN file"
+          PI_SANDBOX_VPN_FILE="$(pi_sandbox_vpn_file "$2")"
+          shift
+          ;;
+        -vpn-route | --vpn-route)
+          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires an IPv4 CIDR"
+          vpn_routes+=("$(pi_sandbox_vpn_route "$2")")
+          shift
+          ;;
         -yes) PI_SANDBOX_ASSUME_YES=1 ;;
         -extraro | --extraro | -extrarw | --extrarw)
           path="''${2:-}"
@@ -650,7 +735,15 @@ let
       PI_SANDBOX_EXTRA_MOUNTS="$(printf '%s\n' "''${extra_mounts[@]}")"
     fi
     PI_SANDBOX_EXEC="${sandboxExec}/bin/pi-sandbox-exec"
-    export PI_SANDBOX_MODE PI_SANDBOX_NET PI_SANDBOX_ASSUME_YES PI_SANDBOX_EXEC
+    PI_SANDBOX_VPN_ROUTES=""
+    if [ "''${#vpn_routes[@]}" -gt 0 ]; then
+      [ -n "$PI_SANDBOX_VPN_FILE" ] || pi_sandbox_die "-vpn-route requires -vpn"
+      PI_SANDBOX_VPN_ROUTES="$(printf '%s\n' "''${vpn_routes[@]}")"
+    fi
+    [ -z "$PI_SANDBOX_VPN_FILE" ] || [ "$PI_SANDBOX_NET" = "1" ] \
+      || pi_sandbox_die "-vpn cannot be combined with -local"
+    export PI_SANDBOX_MODE PI_SANDBOX_NET PI_SANDBOX_VPN_FILE PI_SANDBOX_VPN_ROUTES
+    export PI_SANDBOX_ASSUME_YES PI_SANDBOX_EXEC
     export PI_SANDBOX_EXTRA_MOUNTS
 
     pi_sandbox_prepare
@@ -847,6 +940,7 @@ let
 
     PI_SANDBOX_MODE="${cfg.defaultMode}"
     PI_SANDBOX_NET="1"
+    PI_SANDBOX_VPN_FILE=""
     PI_SANDBOX_ASSUME_YES=0
     explicit_mode=0
     explicit_local=0
@@ -854,6 +948,7 @@ let
     insecure=0
     passthrough=()
     extra_mounts=()
+    vpn_routes=()
     while [ "$#" -gt 0 ]; do
       case "$1" in
         -c | --continue | -r | --resume | --session | --session-id | --fork | \
@@ -874,6 +969,16 @@ let
           shift
           ;;
         -local | --local) PI_SANDBOX_NET="0"; explicit_local=1 ;;
+        -vpn | --vpn)
+          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires a self-contained OpenVPN file"
+          PI_SANDBOX_VPN_FILE="$(pi_sandbox_vpn_file "$2")"
+          shift
+          ;;
+        -vpn-route | --vpn-route)
+          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires an IPv4 CIDR"
+          vpn_routes+=("$(pi_sandbox_vpn_route "$2")")
+          shift
+          ;;
         -insecure | --insecure) insecure=1 ;;
         -yes | --yes) PI_SANDBOX_ASSUME_YES=1 ;;
         --)
@@ -888,8 +993,8 @@ let
     done
 
     if [ "$insecure" = "1" ]; then
-      if [ "$explicit_mode" = "1" ] || [ "$explicit_local" = "1" ] || [ "''${#extra_mounts[@]}" -gt 0 ]; then
-        pi_sandbox_die "-insecure cannot be combined with -cwd, -cwdro, -copy, -extraro, -extrarw or -local"
+      if [ "$explicit_mode" = "1" ] || [ "$explicit_local" = "1" ] || [ "''${#extra_mounts[@]}" -gt 0 ] || [ -n "$PI_SANDBOX_VPN_FILE" ] || [ "''${#vpn_routes[@]}" -gt 0 ]; then
+        pi_sandbox_die "-insecure cannot be combined with sandbox or VPN flags"
       fi
       exec "$pi_bin" "''${passthrough[@]}"
     fi
@@ -899,7 +1004,16 @@ let
       PI_SANDBOX_EXTRA_MOUNTS="$(printf '%s\n' "''${extra_mounts[@]}")"
     fi
 
-    export PI_SANDBOX_MODE PI_SANDBOX_NET PI_SANDBOX_ASSUME_YES PI_SANDBOX_EXTRA_MOUNTS
+    PI_SANDBOX_VPN_ROUTES=""
+    if [ "''${#vpn_routes[@]}" -gt 0 ]; then
+      [ -n "$PI_SANDBOX_VPN_FILE" ] || pi_sandbox_die "-vpn-route requires -vpn"
+      PI_SANDBOX_VPN_ROUTES="$(printf '%s\n' "''${vpn_routes[@]}")"
+    fi
+    [ -z "$PI_SANDBOX_VPN_FILE" ] || [ "$PI_SANDBOX_NET" = "1" ] \
+      || pi_sandbox_die "-vpn cannot be combined with -local"
+
+    export PI_SANDBOX_MODE PI_SANDBOX_NET PI_SANDBOX_VPN_FILE PI_SANDBOX_VPN_ROUTES
+    export PI_SANDBOX_ASSUME_YES PI_SANDBOX_EXTRA_MOUNTS
     export PI_SANDBOX_STRICT="${if cfg.strictTools then "1" else "0"}"
     export PI_SANDBOX_EXEC="${sandboxExec}/bin/pi-sandbox-exec"
 
@@ -918,7 +1032,8 @@ let
     if [ "$resume_requested" = "1" ] \
       && [ "$explicit_mode" = "0" ] \
       && [ "$explicit_local" = "0" ] \
-      && [ "''${#extra_mounts[@]}" -eq 0 ]; then
+      && [ "''${#extra_mounts[@]}" -eq 0 ] \
+      && [ -z "$PI_SANDBOX_VPN_FILE" ]; then
       export PI_SANDBOX_DEFERRED=1
       export PI_SANDBOX_DEFAULT_MODE="${cfg.defaultMode}"
       export PI_SANDBOX_PREFLIGHT="${sandboxPreflight}/bin/pi-sandbox-preflight"
@@ -934,6 +1049,7 @@ let
     trap pi_sandbox_cleanup EXIT
 
     mount_log="mode=$PI_SANDBOX_MODE net=$PI_SANDBOX_NET"
+    [ -z "$PI_SANDBOX_VPN_FILE" ] || mount_log="$mount_log vpn=on routes=''${#vpn_routes[@]}"
     if [ -n "$PI_SANDBOX_CWD" ]; then
       mount_log="$mount_log cwd=$PI_SANDBOX_CWD"
     fi
