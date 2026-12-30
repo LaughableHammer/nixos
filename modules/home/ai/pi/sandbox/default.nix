@@ -112,9 +112,22 @@ let
         pi_sandbox_log() { printf 'pi: sandbox: %s\n' "$*" >&2; }
         pi_sandbox_die() { printf 'pi: sandbox: %s\n' "$*" >&2; exit 1; }
 
-        pi_sandbox_sweep_stale() {
-          find /var/tmp -maxdepth 1 -name "pi-sandbox-$(id -u).*" -type d -user "$(id -u)" -mmin +720 \
-            -exec rm -rf {} + 2>/dev/null || true
+        # Lock the directory itself: the container can unlink any lockfile in /tmp.
+        pi_sandbox_hold_scratch() {
+          exec 8< "$PI_SANDBOX_SCRATCH"
+          ${pkgs.util-linux}/bin/flock -sn 8 || pi_sandbox_die "scratch is being cleaned"
+        }
+
+        pi_sandbox_remove_scratch() {
+          local dir="$1"
+          rm -rf --one-file-system -- "$dir" 2>/dev/null && return 0
+          # Extracted Nix trees can have 0555 directories. Never chmod files
+          # (possibly hard links) or follow symlinks into the host filesystem.
+          find -P "$dir" -xdev -type d ! -perm -u=rwx -exec chmod -h u+rwx -- {} + || true
+          if ! rm -rf --one-file-system -- "$dir"; then
+            pi_sandbox_log "failed to remove $dir; cleanup timer will retry"
+            return 1
+          fi
         }
 
         # System roots, and anything that contains $HOME, are never mounted: they
@@ -438,8 +451,8 @@ let
             pi_sandbox_confirm_broad
           fi
 
-          pi_sandbox_sweep_stale
           PI_SANDBOX_SCRATCH="$(mktemp -d "/var/tmp/pi-sandbox-$(id -u).XXXXXXXX")"
+          pi_sandbox_hold_scratch
           chmod 700 "$PI_SANDBOX_SCRATCH"
           mkdir -p "$PI_SANDBOX_SCRATCH/home" "$PI_SANDBOX_SCRATCH/host-tmp"
 
@@ -486,8 +499,49 @@ let
         pi_sandbox_cleanup() {
           [ -n "''${PI_SANDBOX_SCRATCH:-}" ] || return 0
           [ -d "$PI_SANDBOX_SCRATCH" ] || return 0
-          rm -rf "$PI_SANDBOX_SCRATCH"
+          # A runner can briefly outlive its launcher. Leave it to the timer.
+          ${pkgs.util-linux}/bin/flock -xn 8 || return 0
+          pi_sandbox_remove_scratch "$PI_SANDBOX_SCRATCH" || true
         }
+  '';
+
+  sandboxSweep = pkgs.writeShellScript "pi-sandbox-cleanup" ''
+    set -euo pipefail
+    export PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.findutils
+        pkgs.util-linux
+      ]
+    }:"$PATH"
+    source ${sandboxLib}
+    pi_sandbox_select_docker
+
+    # An orphaned container may survive both the launcher and Docker client.
+    # Check only unlocked candidates, and fail closed if Docker is unavailable.
+    sweep_one() (
+      local dir="$1" ids mounts
+      [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 0
+      exec 8< "$dir" || return 1
+      flock -xn -E 75 8 || { [ "$?" = 75 ] && return 0; return 1; }
+      ids=$("$PI_SANDBOX_DOCKER" ps -q --filter label=pi-sandbox=1) || return 1
+      if [ -n "$ids" ]; then
+        mounts=$("$PI_SANDBOX_DOCKER" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids) || return 1
+        case $'\n'"$mounts"$'\n' in
+          *$'\n'"$dir"$'\n'*) return 0 ;;
+        esac
+      fi
+      pi_sandbox_remove_scratch "$dir"
+    )
+
+    find /var/tmp -maxdepth 1 -name "pi-sandbox-$UID.????????" -type d -uid "$UID" -mmin +720 -print0 |
+      (
+        status=0
+        while IFS= read -r -d "" dir; do
+          sweep_one "$dir" || status=1
+        done
+        exit "$status"
+      )
   '';
 
   # Runs a command inside a fresh sandbox container. The extension spawns
@@ -504,8 +558,19 @@ let
           PI_SANDBOX_NET="''${PI_SANDBOX_NET:-1}"
           export PI_SANDBOX_MODE PI_SANDBOX_NET
           pi_sandbox_prepare
-          trap pi_sandbox_cleanup EXIT
+          owns_scratch=1
+        else
+          pi_sandbox_hold_scratch
+          owns_scratch=0
         fi
+        vpn_name=""
+        runner_cleanup() {
+          if [ -n "$vpn_name" ]; then
+            "$PI_SANDBOX_DOCKER" rm -f "$vpn_name" >/dev/null 2>&1 || true
+          fi
+          if [ "$owns_scratch" = 1 ]; then pi_sandbox_cleanup; fi
+        }
+        trap runner_cleanup EXIT
         pi_sandbox_ensure_image
 
         entry=()
@@ -517,7 +582,6 @@ let
         fi
         [ "''${#entry[@]}" -gt 0 ] || pi_sandbox_die "pi-sandbox-exec: no command given"
 
-        vpn_name=""
         if [ -n "''${PI_SANDBOX_VPN_FILE:-}" ]; then
           [ "''${PI_SANDBOX_NET:-1}" = "1" ] || pi_sandbox_die "-vpn cannot be combined with -local"
           vpn_name="pi-sandbox-vpn-$$"
@@ -538,7 +602,8 @@ let
             "$PI_SANDBOX_IMAGE" \
             --config /vpn/config.ovpn --pull-filter ignore redirect-gateway "''${vpn_route_args[@]}" >/dev/null \
             || pi_sandbox_die "failed to start VPN gateway (rootless Docker must allow /dev/net/tun)"
-          trap '"$PI_SANDBOX_DOCKER" rm -f "$vpn_name" >/dev/null 2>&1 || true' EXIT INT TERM
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           ready=0
           for _ in $(seq 1 50); do
             if "$PI_SANDBOX_DOCKER" logs "$vpn_name" 2>&1 | grep -q "Initialization Sequence Completed"; then
@@ -617,12 +682,6 @@ let
         args+=("''${entry[@]}")
 
         "$PI_SANDBOX_DOCKER" "''${args[@]}"
-        status=$?
-        if [ -n "$vpn_name" ]; then
-          "$PI_SANDBOX_DOCKER" rm -f "$vpn_name" >/dev/null 2>&1 || true
-          trap - EXIT INT TERM
-        fi
-        exit "$status"
   '';
 
   # Machine-readable policy check used by the resume extension. It validates the
@@ -1168,6 +1227,25 @@ in
   config = lib.mkIf cfg.enable {
     my.piSandbox.launcher = piLauncher;
     my.piSandbox.extension = extension;
+
+    systemd.user.services.pi-sandbox-cleanup = {
+      Unit.Description = "Remove abandoned Pi sandbox scratch directories";
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${sandboxSweep}";
+        Nice = 10;
+        IOSchedulingClass = "idle";
+      };
+    };
+
+    systemd.user.timers.pi-sandbox-cleanup = {
+      Unit.Description = "Periodically clean up abandoned Pi sandboxes";
+      Timer = {
+        OnStartupSec = "15min";
+        OnUnitActiveSec = "6h";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
 
     home.packages = [
       sandboxShell

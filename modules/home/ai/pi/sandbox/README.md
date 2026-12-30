@@ -150,6 +150,26 @@ anything starts, and every extra is checked exactly like the working directory:
 Masking is a fixed list, not secret detection: a `secrets/` directory inside a
 mounted project stays readable. Use `-copy`, or don't mount that directory.
 
+## Scratch cleanup
+
+Launchers and runners hold shared locks on their scratch directory. Normal exit
+removes it immediately if no other runner holds a lock. If removal fails, cleanup
+retries after making directories owner-writable (not files or symlink targets).
+Persistent errors appear on stderr or in the cleanup service journal.
+
+`pi-sandbox-cleanup.timer` runs 15 minutes after user-manager startup and every
+six hours thereafter, never during launcher preparation. It checks directories
+under `/var/tmp` owned by the current user whose modification time is over 12
+hours old. It requires an exclusive lock and skips mounts of running Pi containers.
+If Docker cannot be queried, it leaves the candidate alone and reports failure.
+Close sessions started with the old launcher before upgrading: they lack locks.
+
+```bash
+systemctl --user status pi-sandbox-cleanup.timer
+systemctl --user start pi-sandbox-cleanup.service
+journalctl --user -u pi-sandbox-cleanup.service -n 30
+```
+
 ## Requirements
 
 - Rootless Docker (`virtualisation.docker.rootless.enable`). Sandbox runs pick
