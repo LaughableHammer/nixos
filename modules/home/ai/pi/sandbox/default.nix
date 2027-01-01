@@ -61,6 +61,15 @@ let
 
   sandboxBinPath = lib.makeBinPath sandboxTools;
 
+  # Appended to the pinned image's /etc/apk/repositories so `apk add` can also
+  # pull from Alpine edge. The write is best-effort in the container entrypoint:
+  # it only lands when the container user can write /etc (rootless Docker), and
+  # apk is disabled anyway in the non-rootless fallback.
+  apkEdgeRepositories = lib.optionals cfg.apkEdgeRepos [
+    "https://dl-cdn.alpinelinux.org/alpine/edge/main"
+    "https://dl-cdn.alpinelinux.org/alpine/edge/community"
+  ];
+
   # Paths under $HOME that are masked out of any mounted directory. They hold
   # credentials, session data, or host-persistence vectors (shell rc files,
   # autostart entries, user units) that a read-write mount would otherwise expose.
@@ -650,6 +659,11 @@ let
           "$PI_SANDBOX_IMAGE"
           -c 'mkdir -p /etc/profile.d 2>/dev/null
     ( printf "export PATH=%s:\"\$PATH\"\n" "$PATH" > /etc/profile.d/10-pi-sandbox-path.sh ) 2>/dev/null
+    ${lib.optionalString (apkEdgeRepositories != []) ''
+      if [ -w /etc/apk/repositories ] && ! grep -q /edge/ /etc/apk/repositories 2>/dev/null; then
+        printf "%s\n" ${lib.concatStringsSep " " apkEdgeRepositories} >> /etc/apk/repositories
+      fi 2>/dev/null
+    ''}
     exec "$@"' pi-sandbox
         )
         args+=("''${entry[@]}")
@@ -919,6 +933,11 @@ let
     probe "uv available" "uv --version"
     probe "node available" "node -e 'require(\"worker_threads\")'"
     probe "apk available" "test -x /sbin/apk"
+    ${lib.optionalString cfg.apkEdgeRepos ''
+      if pi_sandbox_detect_rootless; then
+        probe "edge apk repositories configured" "grep -q /edge/ /etc/apk/repositories"
+      fi
+    ''}
 
     printf '\n'
     if [ "$failures" -eq 0 ]; then
@@ -1096,6 +1115,19 @@ in
       type = lib.types.str;
       default = "3.24.2";
       description = "Local Docker image tag for the sandbox image.";
+    };
+
+    apkEdgeRepos = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Append Alpine edge (main + community) to the sandbox image's apk
+        repositories at container start, so `apk add` can also pull edge
+        packages. Best-effort: it only applies when the container user can
+        write /etc (rootless Docker); without rootless, apk is disabled.
+        Note that edge packages may resolve dependencies against edge,
+        including upgraded core libraries, inside the (ephemeral) container.
+      '';
     };
 
     strictTools = lib.mkOption {

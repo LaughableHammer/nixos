@@ -105,6 +105,13 @@ The footer status describes the current run's container:
 not work inside the sandbox; the model is told to ask you to run `nix build` on
 the host.
 
+The pinned image's `v3.24` apk repositories are extended at container start with
+Alpine edge (`main` + `community`), so `apk add` can also pull edge packages.
+The write is best-effort: it only lands under rootless Docker (where `apk`
+works anyway), and `my.piSandbox.apkEdgeRepos = false` disables it. Note that
+edge packages may resolve dependencies against edge inside the ephemeral
+container.
+
 ## Mount safety
 
 `-cwd`, `-cwdro`, `-copy`, `-extraro` and `-extrarw` are checked before
