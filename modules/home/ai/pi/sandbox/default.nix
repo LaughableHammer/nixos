@@ -654,6 +654,7 @@ let
           -v /nix/store:/nix/store:ro
           -v /nix/var/nix/profiles:/nix/var/nix/profiles:ro
           -v /run/current-system/sw/bin:/run/current-system/sw/bin:ro
+          -v /run/current-system/sw/share:/run/current-system/sw/share:ro
         )
         if [ -n "''${PI_SANDBOX_USER_PROFILE:-}" ]; then
           args+=(-v "$PI_SANDBOX_USER_PROFILE:/opt/host-packages:ro")

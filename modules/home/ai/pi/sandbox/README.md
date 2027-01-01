@@ -112,7 +112,8 @@ The footer status describes the current run's container:
 
 | Resource | Access |
 |---|---|
-| `/nix/store`, `/nix/var/nix/profiles`, `/run/current-system/sw/bin` | read-only; all OS-installed tools keep working |
+| `/nix/store`, `/nix/var/nix/profiles`, `/run/current-system/sw/bin`, `/run/current-system/sw/share` | read-only; all OS-installed tools and data keep working |
+| user profile (`/opt/host-packages`) | read-only; user-installed package binaries and data |
 | working directory | per flag (`-cwd`, `-cwdro`, `-copy`) |
 | extra directories | per flag (`-extraro` read-only, `-extrarw` read-write), masked like the working directory |
 | `/tmp` (= the host scratch directory, mode 700, deleted on exit) | read-write |
