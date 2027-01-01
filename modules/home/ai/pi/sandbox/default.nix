@@ -139,7 +139,7 @@ let
 
         pi_sandbox_detect_vpn_ip() {
           PI_SANDBOX_VPN_IP="$(${pkgs.iproute2}/bin/ip -4 -o addr show dev tun0 scope global 2>/dev/null \
-            | ${pkgs.gawk}/bin/awk 'NR == 1 { split($4, address, "/"); print address[1] }')"
+            | ${pkgs.gawk}/bin/awk 'NR == 1 { split($4, address, "/"); print address[1] }' || true)"
           export PI_SANDBOX_VPN_IP
         }
 
