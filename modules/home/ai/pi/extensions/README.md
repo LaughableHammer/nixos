@@ -283,11 +283,7 @@ schemas; `../browser/browserd.mjs` owns the implementations inside the
 rootless-Docker browser from [`../browser`](../browser/README.md). Evaluation,
 cookie/storage and network-mocking tools are not exposed.
 
-Every top-level navigation to a new origin is held at Playwright's route layer
-and surfaced as a confirm dialog; approval lasts for the browser session. The
-request is continued rather than replayed, so POST bodies and credentials are
-not lost, and nothing is retried after a decline. Origin policy lives in the
-container, not in this file.
+The Stop/Resume control gate lives in the container, not in this file.
 
 Esc (which aborts Pi's run) aborts the in-flight tool call and therefore stops
 browser control: the wrapper revokes the generation, pauses the container gate
@@ -296,7 +292,7 @@ logins survive Stop for manual use; Close destroys the profile.
 
 Only the viewer opens on demand. The persistent `◉ browser` status lists
 **Ctrl+Alt+B** (open viewer) and **Ctrl+Alt+S** (stop control).
-`/browser` commands provide start/open/stop/resume/allow/close; there is no
+`/browser` commands provide start/open/stop/resume/close; there is no
 separate desktop control window. `browser/controls.ts` adds native
 **Open / STOP / Resume** buttons above the prompt; STOP triggers on mouse-down.
 The viewer shows a cyan page pointer and orange ripples on real pointer presses;

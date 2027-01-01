@@ -13,15 +13,15 @@ browser is used or exposed.
   `pi-browser-backend` launcher, viewer and `pi-browser-close` helper.
 - `browserd.mjs` — container supervisor. Launches headed Chromium on the private
   Xvnc display, constructs upstream's `Context`, dispatches tool calls, and
-  serves `stop`/`resume`/approval decisions.
-- `policy.mjs` — origin parsing and the approval/Stop `Gate`. Policy lives here,
-  in the container, not in the host extension.
+  serves `stop`/`resume` decisions.
+- `policy.mjs` — the Stop/Resume `Gate`. Control state lives here, in the
+  container, not in the host extension.
 - `default.nix` — also pins the upstream pi-browser sources (MIT, no LICENSE
   file upstream) via `pkgs.fetchFromGitHub`; `src/` is unmodified and only the
   subset of tool modules listed in `browserd.mjs` is bundled.
 - `extensions/browser/` — the host wrapper: registers the interaction tool
   surface (`specs.ts`), forwards calls, and owns the Pi UX (controls, commands,
-  approval dialog, Esc handling).
+  Esc handling).
 - `pointer.js` — page overlay showing the real pointer and click ripples. It is
   injected as an init script and never handles input or exposes an API.
 
@@ -33,27 +33,18 @@ exposed: `browser_evaluate`, cookie/web-storage tools, storage-state files,
 network inspection/mocking, and file upload. Those upstream modules are
 fetched but never bundled.
 
-## Approval
+## Network access
 
-Every top-level navigation request is held at Playwright's route layer until its
-origin is approved. The container reports `approval_required`; the host shows a
-confirm dialog and answers approve/decline. Redirects, new-window navigations
-and agent-initiated `http(s)` links take the same path, and the original request
-is continued (never replayed), so POST bodies and browser-managed credentials
-stay intact. Approval lasts for the browser session only — the profile is a
-tmpfs and is destroyed by Close. `/browser allow <origin>` pre-approves an
-origin for manual login redirects. Non-HTTP(S) top-level navigations are
-aborted.
-
-Subresources, fetches and scripts may still contact third parties; this is an
-origin-navigation policy, not a network allowlist.
+The browser navigates to whatever sites the task calls for, including
+redirects and agent-initiated links. The profile is a tmpfs and is destroyed by
+Close.
 
 ## Stop, Esc and Resume
 
 Pi's Esc aborts the run, which aborts the in-flight tool call. The wrapper
 revokes the current generation, sends `stop`, and calls `ctx.abort()`. The
-container pauses the route gate, releases pending approvals and marks the active
-command failed. Tabs and logins stay alive for manual use; all further tool
+container cancels the active command. Tabs and logins stay alive for manual
+use; all further tool
 calls are blocked until `/browser resume` (which asks Pi to re-inspect the page)
 or `/browser close` (which destroys the profile). A Playwright request already
 dispatched to its driver may still finish; no new action starts after Stop.
@@ -115,15 +106,14 @@ Then, with disposable pages/accounts:
 
 1. `/browser start` (container up, viewer closed), `/browser open`, and
    Ctrl+Alt+B. Confirm the headed page is live in the viewer.
-2. Ask the model to navigate to a new origin. Decline: nothing loads. Approve:
-   snapshot/click/type/scroll work, and screenshots render inline.
-3. Navigate to a third-party link or trigger a redirect. It must pause for
-   approval; approving opens it, declining leaves the old page.
+2. Ask the model to navigate to a site. Snapshot/click/type/scroll work, and
+   screenshots render inline.
+3. Navigate to a third-party link or trigger a redirect. It loads and replaces
+   the current page.
 4. Press Esc mid-action (and Ctrl+Alt+S, and the STOP button separately). Pi
    aborts, status shows STOPPED, tools are blocked, and the page remains for
    manual inspection. Resume asks Pi to re-inspect.
-5. Log in manually while stopped after `/browser allow <origin>`, then Resume:
-   the session survives.
+5. Log in manually while stopped, then Resume: the session survives.
 6. Close Pi or `/browser close`; confirm `docker ps --filter
    label=pi.browser=true` is empty and a new start has an empty profile.
 7. Run the Pi sandbox doctor modes; `.pi`, Docker storage and the run directory

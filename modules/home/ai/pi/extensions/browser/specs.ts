@@ -21,14 +21,11 @@ export interface ToolSpec {
   promptGuidelines?: string[];
 }
 
-const APPROVAL_NOTE =
-  " A new origin pauses the action until the user approves it.";
-
 export const SPECS: ToolSpec[] = [
   {
     name: "browser_navigate",
     label: "Navigate to URL",
-    description: `Navigate to a URL${APPROVAL_NOTE}`,
+    description: "Navigate to a URL",
     parameters: Type.Object({
       url: Type.String({ description: "URL to navigate to" }),
     }),

@@ -7,7 +7,7 @@
  *
  * The tool implementations are unmodified upstream pi-browser sources; this
  * file supplies the launch mode (headed Chromium on the container's private
- * Xvnc display), the origin gate, and Stop/Resume generations.
+ * Xvnc display), and Stop/Resume generations.
  */
 import fs from "node:fs";
 import { createInterface } from "node:readline";
@@ -15,7 +15,7 @@ import { chromium } from "playwright";
 import { Context } from "./upstream/src/context.ts";
 import { BrowserToolResult } from "./upstream/src/response.ts";
 import { Tab } from "./upstream/src/tab.ts";
-import { Gate, origin } from "./policy.mjs";
+import { Gate } from "./policy.mjs";
 
 // Upstream resolves snapshot refs with the `aria/<ref>` prefix, but Playwright
 // exposes those refs through the `aria-ref=` engine. Resolve refs here instead
@@ -104,17 +104,12 @@ import consoleTools from "./upstream/src/tools/console.ts";
 import dialogTools from "./upstream/src/tools/dialogs.ts";
 
 const CONFIG = { timeouts: { action: 10000, navigation: 30000 } };
-const MAX_PENDING_APPROVALS = 8;
 
 const gate = new Gate();
-/** approvalId -> { resolve(boolean), site }; decisions arrive from the host wrapper. */
-const approvals = new Map();
-let nextApprovalId = 1;
 let context;
 /** Message id of the command currently running, or undefined. */
 let active;
 let cancelled = new Set();
-let denials = 0;
 
 const tools = new Map();
 for (const module of [
@@ -148,57 +143,8 @@ function safeError(error) {
   return "Browser action failed. Take a fresh snapshot and retry, or inspect the viewer.";
 }
 
-/**
- * Hold every unapproved top-level navigation before it leaves Chromium. The
- * request is continued (never replayed), so POST bodies and browser-managed
- * credentials stay intact.
- */
-async function route(route) {
-  const request = route.request();
-  if (!request.isNavigationRequest() || request.frame()?.parentFrame()) {
-    return route.continue();
-  }
-  if (gate.permits(request.url())) return route.continue();
-
-  let site;
-  try {
-    site = origin(request.url());
-  } catch {
-    denials++;
-    return route.abort();
-  }
-  if (gate.paused || approvals.size >= MAX_PENDING_APPROVALS) {
-    denials++;
-    return route.abort();
-  }
-
-  const generation = gate.generation;
-  const approvalId = nextApprovalId++;
-  const decision = new Promise((resolve) => {
-    approvals.set(approvalId, { resolve, site });
-  });
-  emit({ event: "approval_required", approvalId, origin: site });
-  const allowed = await decision;
-  if (!allowed || gate.paused || generation !== gate.generation) {
-    denials++;
-    return route.abort();
-  }
-  // Approval lasts for this browser session, like /browser allow.
-  gate.approve(site);
-  return route.continue();
-}
-
-function resolveApproval(approvalId, allowed) {
-  const entry = approvals.get(approvalId);
-  if (!entry) return;
-  approvals.delete(approvalId);
-  entry.resolve(allowed);
-}
-
 function stop(messageId) {
   gate.stop();
-  for (const entry of approvals.values()) entry.resolve(false);
-  approvals.clear();
   if (active !== undefined) {
     cancelled.add(active);
     emit({ id: active, error: "Stopped; manual Resume required" });
@@ -210,7 +156,6 @@ function stop(messageId) {
 async function runTool(message) {
   const generation = gate.generation;
   const id = message.id;
-  const denialsBefore = denials;
   const tool = tools.get(message.name);
   if (!tool) {
     emit({ id, error: "Unsupported browser tool" });
@@ -243,14 +188,6 @@ async function runTool(message) {
     emit({ id, result: await result.build() });
   } catch (error) {
     if (cancelled.has(id)) return;
-    if (denials > denialsBefore) {
-      emit({
-        id,
-        error:
-          "Navigation blocked: the origin is not approved. Approve it, then take a fresh snapshot. The original action was not replayed.",
-      });
-      return;
-    }
     emit({ id, error: safeError(error) });
   } finally {
     cancelled.delete(id);
@@ -275,7 +212,6 @@ async function start() {
   });
 
   context = new Context(browserContext, CONFIG);
-  await browserContext.route("**/*", route);
 
   const pointer = fs.readFileSync(process.env.PI_BROWSER_POINTER, "utf8");
   await browserContext.addInitScript({ content: pointer });
@@ -308,18 +244,6 @@ async function main() {
       case "resume":
         gate.paused = false;
         emit({ id: message.id, result: { paused: false } });
-        return;
-      case "decide_origin":
-        resolveApproval(message.approvalId, message.approve === true);
-        emit({ id: message.id, result: { approved: message.approve === true } });
-        return;
-      case "approve_origin":
-        try {
-          gate.approve(origin(message.origin));
-          emit({ id: message.id, result: { approved: true } });
-        } catch {
-          emit({ id: message.id, error: "Only HTTP(S) origins can be approved" });
-        }
         return;
       case "tool":
         if (active !== undefined) {

@@ -42,9 +42,9 @@ Personal NixOS flake configuration for host `hammernix`, user `laughablehammer`.
 
 ## Pi browser
 
-- `modules/home/ai/pi/browser/` runs the browser: `browserd.mjs` (container supervisor), `policy.mjs` (origin/Stop gate), the Nix image, and the pinned [pi-browser](https://github.com/larsderidder/pi-browser) sources fetched with `pkgs.fetchFromGitHub` in `browser/default.nix` (`rev` + `hash`). Upstream `src/` stays unmodified; bump the pin and re-check the tool lists in `browserd.mjs` and `extensions/browser/specs.ts`.
+- `modules/home/ai/pi/browser/` runs the browser: `browserd.mjs` (container supervisor), `policy.mjs` (Stop/Resume gate), the Nix image, and the pinned [pi-browser](https://github.com/larsderidder/pi-browser) sources fetched with `pkgs.fetchFromGitHub` in `browser/default.nix` (`rev` + `hash`). Upstream `src/` stays unmodified; bump the pin and re-check the tool lists in `browserd.mjs` and `extensions/browser/specs.ts`.
 - `modules/home/ai/pi/extensions/browser/` is only a wrapper: it registers the interaction tool surface and proxies calls over Docker stdin/stdout. Playwright, Chromium, cookies and URLs stay in the container. Do not add origin policy or filesystem access on the host side.
-- Every new top-level origin needs a manual approval, held at the container's route layer and lasting only for that browser session. `/browser allow <origin>` pre-approves manual-login redirects. The browser is always headed on the container's private Xvnc display and opens a viewer on demand.
+- The browser is always headed on the container's private Xvnc display and opens a viewer on demand.
 - Esc aborts Pi's run, which aborts the tool call and stops browser control; tabs/logins survive until explicit Resume or Close. Playwright may finish an already-dispatched action, so never claim Stop undid a click.
 - Rootless Docker is required. Validate with `node --test modules/home/ai/pi/browser/test-policy.mjs modules/home/ai/pi/browser/test-pointer.mjs modules/home/ai/pi/browser/test-controls.mjs`, then `nixos-rebuild build`/`test` and the acceptance list in `browser/README.md`.
 

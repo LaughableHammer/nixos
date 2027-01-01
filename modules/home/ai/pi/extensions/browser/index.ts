@@ -12,7 +12,6 @@ import { SPECS } from "./specs";
 
 const TOOL_TIMEOUT_MS = 300_000;
 const START_TIMEOUT_MS = 180_000;
-const APPROVAL_TITLE = "Allow browser site?";
 
 function disabled(): boolean {
   return (
@@ -20,47 +19,6 @@ function disabled(): boolean {
     process.env.PI_SANDBOX_NET === "0" ||
     process.env.PI_SANDBOX_STRICT === "1"
   );
-}
-
-function origin(raw: string): string {
-  const url = new URL(raw);
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password
-  )
-    throw new Error(
-      "Only HTTP(S) URLs without embedded credentials are allowed",
-    );
-  return url.origin.toLowerCase();
-}
-
-// Mirror upstream navigate's bare-domain handling before pre-approving.
-function navigateUrl(raw: string): string {
-  try {
-    new URL(raw);
-    return raw;
-  } catch {
-    return raw.startsWith("localhost") ? `http://${raw}` : `https://${raw}`;
-  }
-}
-
-// Pi only allows one custom UI at a time; approvals and questions share it.
-const uiGlobal = globalThis as typeof globalThis & {
-  __piSharedUiLock?: { withLock<T>(fn: () => T | Promise<T>): Promise<T> };
-};
-if (!uiGlobal.__piSharedUiLock) {
-  let chain = Promise.resolve();
-  uiGlobal.__piSharedUiLock = {
-    withLock<T>(fn: () => T | Promise<T>): Promise<T> {
-      const previous = chain;
-      let release!: () => void;
-      chain = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return previous.then(fn).finally(release);
-    },
-  };
 }
 
 function notify(body: string): void {
@@ -89,10 +47,6 @@ export default function browserExtension(pi: ExtensionAPI): void {
   let controlsInstalled = false;
   let refreshControls: (() => void) | undefined;
   let resuming = false;
-  // Host-side mirror of the container's session approvals, so a navigate can be
-  // approved before paying for browser cold start.
-  const approved = new Set<string>();
-  const containerApproved = new Set<string>();
   const pending = new Map<
     number,
     {
@@ -156,20 +110,6 @@ export default function browserExtension(pi: ExtensionAPI): void {
     );
   }
 
-  function send(payload: Record<string, unknown>): void {
-    if (!child || !ready) throw new Error("Browser is not ready");
-    child.stdin.write(JSON.stringify(payload) + "\n", () => {});
-  }
-
-  async function syncApproved(): Promise<void> {
-    if (!child || !ready) return;
-    for (const site of approved) {
-      if (containerApproved.has(site)) continue;
-      await request({ action: "approve_origin", origin: site });
-      containerApproved.add(site);
-    }
-  }
-
   function request(
     payload: Record<string, unknown>,
     timeout = 25000,
@@ -197,8 +137,8 @@ export default function browserExtension(pi: ExtensionAPI): void {
   }
 
   async function stop(): Promise<void> {
-    // Revoke locally before awaiting I/O or Pi cancellation. Old approvals and
-    // in-flight tool results cannot cross this generation boundary on Resume.
+    // Revoke locally before awaiting I/O or Pi cancellation. Old in-flight tool
+    // results cannot cross this generation boundary on Resume.
     paused = true;
     generation++;
     draw();
@@ -286,8 +226,6 @@ export default function browserExtension(pi: ExtensionAPI): void {
         throw new Error(
           `Cannot verify browser container removal (${oldName}); run /browser close again or remove it on the host. Logins may remain live.`,
         );
-      approved.clear();
-      containerApproved.clear();
       if (oldDir) await rm(oldDir, { recursive: true, force: true });
       dir = undefined;
       name = undefined;
@@ -321,7 +259,6 @@ export default function browserExtension(pi: ExtensionAPI): void {
       name = `pi-browser-${process.pid}-${Date.now()}`;
       if (startupEpoch !== generation)
         throw new Error("Browser startup cancelled");
-      containerApproved.clear();
       child = spawn("pi-browser-backend", [join(dir, "view"), name], {
         stdio: "pipe",
       });
@@ -387,8 +324,6 @@ export default function browserExtension(pi: ExtensionAPI): void {
                   "Browser startup failed; run the host startup diagnostic in browser/README.md.",
                 ),
               );
-            } else if (message.event === "approval_required") {
-              void handleApproval(message);
             } else {
               const p = pending.get(message.id);
               if (!p) return;
@@ -413,74 +348,6 @@ export default function browserExtension(pi: ExtensionAPI): void {
     }
   }
 
-  /**
-   * Ask the user about an origin the container is holding a navigation on.
-   * Runs while the tool call waits, so declining by Stop wins the race.
-   */
-  async function handleApproval(message: {
-    approvalId: number;
-    origin: string;
-  }): Promise<void> {
-    const approvalId = message.approvalId;
-    const site = message.origin;
-    const epoch = generation;
-    let accepted = false;
-    try {
-      if (!paused && !disabled() && ctx?.hasUI) {
-        accepted = await uiGlobal.__piSharedUiLock!.withLock(() =>
-          ctx!.ui.confirm(
-            APPROVAL_TITLE,
-            `${site}\nAllow authenticated actions on this origin for this browser session?`,
-          ),
-        );
-      }
-    } catch {
-      accepted = false;
-    }
-    if (paused || epoch !== generation || disabled()) accepted = false;
-    if (accepted) {
-      approved.add(site);
-      containerApproved.add(site);
-    }
-    try {
-      send({
-        action: "decide_origin",
-        approvalId,
-        approve: accepted,
-      });
-    } catch {
-      /* Browser already gone; nothing to release. */
-    }
-    ctx?.ui.notify(
-      accepted ? `Browser: allowed ${site}` : `Browser: declined ${site}`,
-      accepted ? "info" : "warning",
-    );
-  }
-
-  async function approve(
-    url: string,
-    context: ExtensionContext,
-  ): Promise<string> {
-    const site = origin(url);
-    if (!context.hasUI)
-      throw new Error("Site approval requires interactive Pi");
-    if (!approved.has(site)) {
-      const epoch = generation;
-      const accepted = await uiGlobal.__piSharedUiLock!.withLock(() =>
-        context.ui.confirm(
-          APPROVAL_TITLE,
-          `${site}\nAllow authenticated actions on this origin for this browser session?`,
-        ),
-      );
-      if (!accepted || epoch !== generation)
-        throw new Error("Site approval declined or cancelled by browser stop");
-      approved.add(site);
-      ctx?.ui.notify(`Browser: allowed ${site}`, "info");
-    }
-    await syncApproved();
-    return site;
-  }
-
   function execute(name: string, signal?: AbortSignal, params?: unknown) {
     return async (context: ExtensionContext) => {
       ctx = context;
@@ -495,15 +362,9 @@ export default function browserExtension(pi: ExtensionAPI): void {
       signal?.addEventListener("abort", abort, { once: true });
       try {
         if (signal?.aborted) throw new Error("Aborted");
-        // Prompt before cold start: the container still enforces the origin
-        // gate, but the user no longer waits for Docker/Xvnc/Chromium first.
-        const raw = params as { url?: unknown } | undefined;
-        if (name === "browser_navigate" && typeof raw?.url === "string")
-          await approve(navigateUrl(raw.url), context);
         await start();
         if (paused || epoch !== generation || signal?.aborted || disabled())
           throw new Error("Browser stopped");
-        await syncApproved();
         if (!announced) {
           notify(
             "Pi is using the browser. Ctrl+Alt+B opens it; Ctrl+Alt+S stops control.",
@@ -543,11 +404,10 @@ export default function browserExtension(pi: ExtensionAPI): void {
     }
 
   pi.registerCommand("browser", {
-    description:
-      "Browser: start, open, stop, resume, allow <origin>, close (erase logins)",
+    description: "Browser: start, open, stop, resume, close (erase logins)",
     handler: async (args, context) => {
       ctx = context;
-      const [action, ...rest] = args.trim().split(/\s+/);
+      const [action] = args.trim().split(/\s+/);
       try {
         if (action === "stop") await stop();
         else if (action === "close") {
@@ -559,13 +419,8 @@ export default function browserExtension(pi: ExtensionAPI): void {
         else if (action === "start") await start();
         else if (action === "open" || !action) await open();
         else if (action === "resume") await resume();
-        else if (action === "allow") {
-          if (!child || !ready) await start();
-          await approve(rest.join(" "), context);
-        } else
-          throw new Error(
-            "Usage: /browser start|open|stop|resume|allow <origin>|close",
-          );
+        else
+          throw new Error("Usage: /browser start|open|stop|resume|close");
       } catch (error) {
         context.ui.notify(String(error), "error");
       }
