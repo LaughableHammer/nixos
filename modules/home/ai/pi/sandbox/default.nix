@@ -218,31 +218,6 @@ let
           printf '%s:%s\n' "$mode" "$(realpath -- "$path")"
         }
 
-        pi_sandbox_vpn_file() {
-          local path="$1" resolved
-          [ -f "$path" ] && [ -r "$path" ] || pi_sandbox_die "-vpn: not a readable file: $path"
-          resolved="$(realpath -- "$path")"
-          case "$resolved" in
-            /proc/* | /sys/* | /dev/* | /run/*) pi_sandbox_die "-vpn: refusing runtime path: $resolved" ;;
-          esac
-          printf '%s\n' "$resolved"
-        }
-
-        pi_sandbox_vpn_route() {
-          local cidr="$1"
-          ${pkgs.python3}/bin/python3 - "$cidr" <<'PY'
-    import ipaddress
-    import sys
-
-    try:
-        network = ipaddress.IPv4Network(sys.argv[1], strict=False)
-    except ValueError as error:
-        print(f"pi: sandbox: -vpn-route: {error}", file=sys.stderr)
-        raise SystemExit(1)
-    print(network.network_address, network.netmask)
-    PY
-        }
-
         # Load PI_SANDBOX_EXTRA_MOUNTS into PI_SANDBOX_EXTRAS, re-validating each
         # record so a re-run of prepare (pi-sandbox-exec) enforces the same policy.
         pi_sandbox_load_extras() {
@@ -568,11 +543,7 @@ let
           pi_sandbox_hold_scratch
           owns_scratch=0
         fi
-        vpn_name=""
         runner_cleanup() {
-          if [ -n "$vpn_name" ]; then
-            "$PI_SANDBOX_DOCKER" rm -f "$vpn_name" >/dev/null 2>&1 || true
-          fi
           if [ "$owns_scratch" = 1 ]; then pi_sandbox_cleanup; fi
         }
         trap runner_cleanup EXIT
@@ -587,46 +558,6 @@ let
         fi
         [ "''${#entry[@]}" -gt 0 ] || pi_sandbox_die "pi-sandbox-exec: no command given"
 
-        if [ -n "''${PI_SANDBOX_VPN_FILE:-}" ]; then
-          [ "''${PI_SANDBOX_NET:-1}" = "1" ] || pi_sandbox_die "-vpn cannot be combined with -local"
-          vpn_name="pi-sandbox-vpn-$$"
-          pi_sandbox_log "starting VPN gateway"
-          vpn_route_args=()
-          while read -r network netmask; do
-            [ -n "$network" ] && vpn_route_args+=(--route "$network" "$netmask")
-          done <<< "''${PI_SANDBOX_VPN_ROUTES:-}"
-          "$PI_SANDBOX_DOCKER" run --detach --rm --init \
-            --name "$vpn_name" \
-            --label pi-sandbox-vpn=1 \
-            --cap-drop ALL --cap-add NET_ADMIN \
-            --device /dev/net/tun \
-            --security-opt no-new-privileges \
-            -v "$PI_SANDBOX_VPN_FILE:/vpn/config.ovpn:ro" \
-            -v /nix/store:/nix/store:ro \
-            --entrypoint ${pkgs.openvpn}/bin/openvpn \
-            "$PI_SANDBOX_IMAGE" \
-            --config /vpn/config.ovpn --pull-filter ignore redirect-gateway "''${vpn_route_args[@]}" >/dev/null \
-            || pi_sandbox_die "failed to start VPN gateway (rootless Docker must allow /dev/net/tun)"
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-          ready=0
-          for _ in $(seq 1 50); do
-            if "$PI_SANDBOX_DOCKER" logs "$vpn_name" 2>&1 | grep -q "Initialization Sequence Completed"; then
-              ready=1
-              break
-            fi
-            if ! "$PI_SANDBOX_DOCKER" inspect "$vpn_name" >/dev/null 2>&1; then
-              "$PI_SANDBOX_DOCKER" logs "$vpn_name" >&2 || true
-              pi_sandbox_die "VPN gateway exited before connecting"
-            fi
-            sleep 0.2
-          done
-          [ "$ready" = "1" ] || {
-            "$PI_SANDBOX_DOCKER" logs "$vpn_name" >&2 || true
-            pi_sandbox_die "VPN gateway did not finish connecting"
-          }
-        fi
-
         args=(
           run --rm --interactive --init
           --name "pi-sandbox-$$"
@@ -637,9 +568,7 @@ let
           --cpus ${toString cfg.limits.cpus}
           --workdir "$PI_SANDBOX_WORKDIR"
         )
-        if [ -n "$vpn_name" ]; then
-          args+=(--network "container:$vpn_name")
-        elif [ "''${PI_SANDBOX_NET:-1}" = "0" ]; then
+        if [ "''${PI_SANDBOX_NET:-1}" = "0" ]; then
           args+=(--network none)
         fi
         if [ -n "$PI_SANDBOX_DOCKER_USER" ]; then
@@ -764,26 +693,14 @@ let
 
     PI_SANDBOX_MODE="none"
     PI_SANDBOX_NET="1"
-    PI_SANDBOX_VPN_FILE=""
     PI_SANDBOX_ASSUME_YES=0
     extra_mounts=()
-    vpn_routes=()
     while [ "$#" -gt 0 ]; do
       case "$1" in
         -cwd) PI_SANDBOX_MODE="rw" ;;
         -cwdro) PI_SANDBOX_MODE="ro" ;;
         -copy) PI_SANDBOX_MODE="copy" ;;
         -local) PI_SANDBOX_NET="0" ;;
-        -vpn | --vpn)
-          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires a self-contained OpenVPN file"
-          PI_SANDBOX_VPN_FILE="$(pi_sandbox_vpn_file "$2")"
-          shift
-          ;;
-        -vpn-route | --vpn-route)
-          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires an IPv4 CIDR"
-          vpn_routes+=("$(pi_sandbox_vpn_route "$2")")
-          shift
-          ;;
         -yes) PI_SANDBOX_ASSUME_YES=1 ;;
         -extraro | --extraro | -extrarw | --extrarw)
           path="''${2:-}"
@@ -803,14 +720,7 @@ let
       PI_SANDBOX_EXTRA_MOUNTS="$(printf '%s\n' "''${extra_mounts[@]}")"
     fi
     PI_SANDBOX_EXEC="${sandboxExec}/bin/pi-sandbox-exec"
-    PI_SANDBOX_VPN_ROUTES=""
-    if [ "''${#vpn_routes[@]}" -gt 0 ]; then
-      [ -n "$PI_SANDBOX_VPN_FILE" ] || pi_sandbox_die "-vpn-route requires -vpn"
-      PI_SANDBOX_VPN_ROUTES="$(printf '%s\n' "''${vpn_routes[@]}")"
-    fi
-    [ -z "$PI_SANDBOX_VPN_FILE" ] || [ "$PI_SANDBOX_NET" = "1" ] \
-      || pi_sandbox_die "-vpn cannot be combined with -local"
-    export PI_SANDBOX_MODE PI_SANDBOX_NET PI_SANDBOX_VPN_FILE PI_SANDBOX_VPN_ROUTES
+    export PI_SANDBOX_MODE PI_SANDBOX_NET
     export PI_SANDBOX_ASSUME_YES PI_SANDBOX_EXEC
     export PI_SANDBOX_EXTRA_MOUNTS
 
@@ -1008,7 +918,6 @@ let
 
     PI_SANDBOX_MODE="${cfg.defaultMode}"
     PI_SANDBOX_NET="1"
-    PI_SANDBOX_VPN_FILE=""
     PI_SANDBOX_ASSUME_YES=0
     explicit_mode=0
     explicit_local=0
@@ -1016,7 +925,6 @@ let
     insecure=0
     passthrough=()
     extra_mounts=()
-    vpn_routes=()
     while [ "$#" -gt 0 ]; do
       case "$1" in
         -c | --continue | -r | --resume | --session | --session-id | --fork | \
@@ -1037,16 +945,6 @@ let
           shift
           ;;
         -local | --local) PI_SANDBOX_NET="0"; explicit_local=1 ;;
-        -vpn | --vpn)
-          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires a self-contained OpenVPN file"
-          PI_SANDBOX_VPN_FILE="$(pi_sandbox_vpn_file "$2")"
-          shift
-          ;;
-        -vpn-route | --vpn-route)
-          [ -n "''${2:-}" ] || pi_sandbox_die "$1 requires an IPv4 CIDR"
-          vpn_routes+=("$(pi_sandbox_vpn_route "$2")")
-          shift
-          ;;
         -insecure | --insecure) insecure=1 ;;
         -yes | --yes) PI_SANDBOX_ASSUME_YES=1 ;;
         --)
@@ -1061,8 +959,8 @@ let
     done
 
     if [ "$insecure" = "1" ]; then
-      if [ "$explicit_mode" = "1" ] || [ "$explicit_local" = "1" ] || [ "''${#extra_mounts[@]}" -gt 0 ] || [ -n "$PI_SANDBOX_VPN_FILE" ] || [ "''${#vpn_routes[@]}" -gt 0 ]; then
-        pi_sandbox_die "-insecure cannot be combined with sandbox or VPN flags"
+      if [ "$explicit_mode" = "1" ] || [ "$explicit_local" = "1" ] || [ "''${#extra_mounts[@]}" -gt 0 ]; then
+        pi_sandbox_die "-insecure cannot be combined with sandbox flags"
       fi
       exec "$pi_bin" "''${passthrough[@]}"
     fi
@@ -1072,15 +970,7 @@ let
       PI_SANDBOX_EXTRA_MOUNTS="$(printf '%s\n' "''${extra_mounts[@]}")"
     fi
 
-    PI_SANDBOX_VPN_ROUTES=""
-    if [ "''${#vpn_routes[@]}" -gt 0 ]; then
-      [ -n "$PI_SANDBOX_VPN_FILE" ] || pi_sandbox_die "-vpn-route requires -vpn"
-      PI_SANDBOX_VPN_ROUTES="$(printf '%s\n' "''${vpn_routes[@]}")"
-    fi
-    [ -z "$PI_SANDBOX_VPN_FILE" ] || [ "$PI_SANDBOX_NET" = "1" ] \
-      || pi_sandbox_die "-vpn cannot be combined with -local"
-
-    export PI_SANDBOX_MODE PI_SANDBOX_NET PI_SANDBOX_VPN_FILE PI_SANDBOX_VPN_ROUTES
+    export PI_SANDBOX_MODE PI_SANDBOX_NET
     export PI_SANDBOX_ASSUME_YES PI_SANDBOX_EXTRA_MOUNTS
     export PI_SANDBOX_STRICT="${if cfg.strictTools then "1" else "0"}"
     export PI_SANDBOX_EXEC="${sandboxExec}/bin/pi-sandbox-exec"
@@ -1100,8 +990,7 @@ let
     if [ "$resume_requested" = "1" ] \
       && [ "$explicit_mode" = "0" ] \
       && [ "$explicit_local" = "0" ] \
-      && [ "''${#extra_mounts[@]}" -eq 0 ] \
-      && [ -z "$PI_SANDBOX_VPN_FILE" ]; then
+      && [ "''${#extra_mounts[@]}" -eq 0 ]; then
       export PI_SANDBOX_DEFERRED=1
       export PI_SANDBOX_DEFAULT_MODE="${cfg.defaultMode}"
       export PI_SANDBOX_PREFLIGHT="${sandboxPreflight}/bin/pi-sandbox-preflight"
@@ -1117,7 +1006,6 @@ let
     trap pi_sandbox_cleanup EXIT
 
     mount_log="mode=$PI_SANDBOX_MODE net=$PI_SANDBOX_NET"
-    [ -z "$PI_SANDBOX_VPN_FILE" ] || mount_log="$mount_log vpn=on routes=''${#vpn_routes[@]}"
     if [ -n "$PI_SANDBOX_CWD" ]; then
       mount_log="$mount_log cwd=$PI_SANDBOX_CWD"
     fi
