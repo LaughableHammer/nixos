@@ -25,7 +25,12 @@
     pff-tool
 
     # Firmware/file carving and embedded signature scanning.
-    binwalk
+    # Drop the override once nixpkgs sets dontCheckPythonMetadata on that package.
+    (binwalk.override {
+      uefi-firmware-parser = uefi-firmware-parser.overrideAttrs (_: {
+        dontCheckPythonMetadata = true;
+      });
+    })
     # Header/footer based file carving.
     foremost
     scalpel

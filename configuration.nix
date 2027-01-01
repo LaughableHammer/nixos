@@ -49,6 +49,7 @@
     "152.67.115.112" = [ "oraclevm" ];
   };
   time.timeZone = "Australia/Sydney";
+  time.hardwareClockInLocalTime = true;
 
   i18n.defaultLocale = "en_AU.UTF-8";
 
