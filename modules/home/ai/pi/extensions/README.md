@@ -353,6 +353,14 @@ clears it. Nothing is written to the transcript or sent to the model.
 
 Pi's own per-tool timers are untouched.
 
+## System prompt viewer
+
+`/system-prompt` opens the effective system prompt used for the latest agent
+request in Pi's multiline editor. It includes active profile instructions,
+sandbox guidelines, tools and loaded context; any edits made in the viewer are
+discarded when it closes. Because profile replacements are assembled when a
+request starts, run one agent turn after enabling `/pentest` before viewing it.
+
 ## Session profiles (`profiles/index.ts`)
 
 `/pentest` selects a one-way, branch-local profile. Only the command manager is

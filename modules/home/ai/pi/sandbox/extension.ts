@@ -1135,10 +1135,8 @@ export default function sandboxExtension(pi: ExtensionAPI): void {
     try {
       resolved = await resolveConfig();
     } catch {
-      event.systemPromptOptions.promptGuidelines ??= [];
-      event.systemPromptOptions.promptGuidelines.push(
-        "The sandbox is unavailable; tool calls will fail. Restart Pi and choose a sandbox or pass explicit sandbox flags.",
-      );
+      event.systemPromptOptions.sections.sandbox =
+        "The sandbox is unavailable; tool calls will fail. Restart Pi and choose a sandbox or pass explicit sandbox flags.";
       return;
     }
 
@@ -1174,7 +1172,17 @@ export default function sandboxExtension(pi: ExtensionAPI): void {
         "Poppler tools are installed (`pdfinfo`, `pdftotext`, `pdftoppm`), so PDFs can be read without a new parser.",
       );
     }
-    if (!resolved.network) {
+    if (resolved.network) {
+      const publishedPort = process.env.PI_SANDBOX_PORT;
+      if (publishedPort) {
+        const vpnIp = process.env.PI_SANDBOX_VPN_IP;
+        guidelines.push(
+          vpnIp
+            ? `TCP port ${publishedPort} in the sandbox is reachable via the host VPN at ${vpnIp}:${publishedPort}.`
+            : `TCP port ${publishedPort} in the sandbox is published on the host at the same port for inbound communication.`,
+        );
+      }
+    } else {
       guidelines.push("You are in a sandbox with no network access.");
     }
     if (resolved.cwd) {
@@ -1202,8 +1210,11 @@ export default function sandboxExtension(pi: ExtensionAPI): void {
       );
     }
 
-    event.systemPromptOptions.promptGuidelines ??= [];
-    event.systemPromptOptions.promptGuidelines.push(...guidelines);
+    if (guidelines.length > 0) {
+      event.systemPromptOptions.sections.sandbox = guidelines.map((guideline) => `- ${guideline}`).join("\n");
+    } else {
+      delete event.systemPromptOptions.sections.sandbox;
+    }
   });
 }
 

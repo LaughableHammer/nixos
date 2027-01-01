@@ -112,6 +112,37 @@ let
         pi_sandbox_log() { printf 'pi: sandbox: %s\n' "$*" >&2; }
         pi_sandbox_die() { printf 'pi: sandbox: %s\n' "$*" >&2; exit 1; }
 
+        # Reserve one high TCP port per networked Pi process. The advisory lock
+        # prevents concurrent Pi launchers choosing the same port; Docker performs
+        # the final bind check when the sandbox starts.
+        pi_sandbox_allocate_port() {
+          local runtime_dir port offset attempt lock_file
+          runtime_dir="''${XDG_RUNTIME_DIR:-/tmp}/pi-sandbox-ports"
+          mkdir -p "$runtime_dir"
+          chmod 700 "$runtime_dir"
+          offset=$(( (BASHPID + RANDOM) % 1000 ))
+          for ((attempt = 0; attempt < 1000; attempt++)); do
+            port=$((30000 + (offset + attempt) % 1000))
+            lock_file="$runtime_dir/$port.lock"
+            exec {PI_SANDBOX_PORT_LOCK_FD}>"$lock_file"
+            if flock -n "$PI_SANDBOX_PORT_LOCK_FD" \
+              && ! ${pkgs.iproute2}/bin/ss -Hln "sport = :$port" | grep -q .; then
+              PI_SANDBOX_PORT="$port"
+              export PI_SANDBOX_PORT
+              pi_sandbox_log "published TCP port $port (host:$port -> sandbox:$port)"
+              return 0
+            fi
+            eval "exec $PI_SANDBOX_PORT_LOCK_FD>&-"
+          done
+          pi_sandbox_die "no free sandbox port in 30000-30999"
+        }
+
+        pi_sandbox_detect_vpn_ip() {
+          PI_SANDBOX_VPN_IP="$(${pkgs.iproute2}/bin/ip -4 -o addr show dev tun0 scope global 2>/dev/null \
+            | ${pkgs.gawk}/bin/awk 'NR == 1 { split($4, address, "/"); print address[1] }')"
+          export PI_SANDBOX_VPN_IP
+        }
+
         # Lock the directory itself: the container can unlink any lockfile in /tmp.
         pi_sandbox_hold_scratch() {
           exec 8< "$PI_SANDBOX_SCRATCH"
@@ -570,6 +601,9 @@ let
         )
         if [ "''${PI_SANDBOX_NET:-1}" = "0" ]; then
           args+=(--network none)
+        else
+          [ -n "''${PI_SANDBOX_PORT:-}" ] || pi_sandbox_die "networked sandbox has no published port"
+          args+=(--publish "$PI_SANDBOX_PORT:$PI_SANDBOX_PORT")
         fi
         if [ -n "$PI_SANDBOX_DOCKER_USER" ]; then
           args+=(--user "$PI_SANDBOX_DOCKER_USER")
@@ -600,6 +634,7 @@ let
           -e UV_CACHE_DIR=/tmp/home/.cache/uv
           -e "PATH=$PI_SANDBOX_PATH"
           -e "SANDBOX_SHELL=$PI_SANDBOX_BASH"
+          -e "PI_SANDBOX_PORT=''${PI_SANDBOX_PORT:-}"
           -e "SSL_CERT_FILE=${cacertBundle}"
           -e "NIX_SSL_CERT_FILE=${cacertBundle}"
           -e GIT_OPTIONAL_LOCKS=0
@@ -973,6 +1008,14 @@ let
     export PI_SANDBOX_MODE PI_SANDBOX_NET
     export PI_SANDBOX_ASSUME_YES PI_SANDBOX_EXTRA_MOUNTS
     export PI_SANDBOX_STRICT="${if cfg.strictTools then "1" else "0"}"
+    if [ "$PI_SANDBOX_NET" = "1" ]; then
+      pi_sandbox_allocate_port
+      pi_sandbox_detect_vpn_ip
+    else
+      PI_SANDBOX_PORT=""
+      PI_SANDBOX_VPN_IP=""
+      export PI_SANDBOX_PORT PI_SANDBOX_VPN_IP
+    fi
     export PI_SANDBOX_EXEC="${sandboxExec}/bin/pi-sandbox-exec"
 
     # Host-side extensions (for example the Brave search one) run outside the
@@ -996,7 +1039,8 @@ let
       export PI_SANDBOX_PREFLIGHT="${sandboxPreflight}/bin/pi-sandbox-preflight"
       export PI_SANDBOX_CMD="$PI_SANDBOX_EXEC"
       pi_sandbox_log "resume: sandbox selection deferred until the session is known"
-      exec "$pi_bin" -e ${extension} -nbt "''${passthrough[@]}"
+      "$pi_bin" -e ${extension} -nbt "''${passthrough[@]}"
+      exit $?
     fi
 
     pi_sandbox_prepare
